@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}관리 · 관심종목{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>관리</h1>
+  <nav class="subtabs" aria-label="관리 화면">
+    <a href="/admin/watchlist"{% if tab == "watchlist" %} class="active"{% endif %}>관심종목</a>
+    <a href="/admin/collect"{% if tab == "collect" %} class="active"{% endif %}>수집 상태</a>
+  </nav>
+  {% if notice %}<span class="asof">{{ notice }}</span>{% endif %}
+</div>
+
+<div class="grid">
+  <section class="card col-12">
+    <h2>종목 등록</h2>
+    <form class="form-row" method="post" action="/admin/watchlist">
+      <label class="field">시장
+        <select name="market">
+          {% for value, label in markets.items() %}
+          <option value="{{ value }}"{% if form.market == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">코드<input type="text" name="code" value="{{ form.code }}" placeholder="예: 000010" size="12"></label>
+      <label class="field">이름<input type="text" name="name" value="{{ form.name }}" placeholder="종목 이름" size="18"></label>
+      <button class="btn primary" type="submit">등록</button>
+    </form>
+    {% for field, reason in errors.items() %}
+    <p class="error-box">{{ {"market": "시장", "code": "코드", "name": "이름"}[field] }}: {{ reason }}</p>
+    {% endfor %}
+  </section>
+
+  <section class="card col-12">
+    <h2>관심종목 <span class="badge">{% for value, label in markets.items() %}{{ label }} {{ counts[value] }}{% if not loop.last %} · {% endif %}{% endfor %}</span></h2>
+    {% if symbols %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>시장</th><th>종목</th><th>일봉 출처</th><th>적재</th><th>공시 식별자</th><th>상태</th><th></th></tr></thead>
+        <tbody>
+          {% for symbol in symbols %}
+          {% set off = " class=\"flat\""|safe if not symbol.is_active else "" %}
+          <tr>
+            <td>{{ markets[symbol.market] }}</td>
+            <td{{ off }}>{{ symbol.name }}<span class="sub">{{ symbol.code }}</span></td>
+            <td class="flat">-</td>
+            <td><span class="badge">대기</span></td>
+            <td class="flat">-</td>
+            <td{{ off }}>{{ "켜짐" if symbol.is_active else "꺼짐" }}</td>
+            <td class="num">
+              <form method="post" action="/admin/watchlist/{{ symbol.id }}/toggle">
+                <button class="btn small" type="submit">{{ "끄기" if symbol.is_active else "켜기" }}</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="note">종목은 지우지 않고 끈다. 꺼도 수집한 데이터는 남는다.</p>
+    {% else %}
+    <p class="note">등록한 관심종목이 없습니다. 위에서 시장, 코드, 이름을 넣어 등록하세요.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

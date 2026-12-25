@@ -1,0 +1,80 @@
+"""기능별 인터페이스. 어댑터 명세(DG01) 1절·3절을 따른다. 모든 메서드는 동기 호출이다."""
+
+import datetime as dt
+from typing import Protocol
+
+from alpha_desk.domain import (
+    DailyBar,
+    Disclosure,
+    Event,
+    FinancialItem,
+    InvestorFlow,
+    MacroPoint,
+    Market,
+    Message,
+    NewsItem,
+    SectorGroupKind,
+    SectorMember,
+    SectorSnapshot,
+    SymbolKind,
+)
+
+
+class Adapter(Protocol):
+    """모든 어댑터의 공통 기능."""
+
+    name: str
+
+    def available(self) -> bool:
+        """필요한 키가 설정되어 있는지."""
+        ...
+
+    def check(self) -> None:
+        """실제 API를 한 번 호출해 형식을 확인한다. 문제가 있으면 `AdapterError`를 낸다."""
+        ...
+
+
+class DailyBarSource(Protocol):
+    def daily_bars(
+        self, market: Market, kind: SymbolKind, code: str, start: dt.date, end: dt.date
+    ) -> list[DailyBar]: ...
+
+
+class InvestorFlowSource(Protocol):
+    def investor_flows(self, code: str, start: dt.date, end: dt.date) -> list[InvestorFlow]: ...
+
+
+class SectorSource(Protocol):
+    def sector_snapshots(self, group_kind: SectorGroupKind, days: int) -> list[SectorSnapshot]: ...
+
+    def sector_members(self, group_code: str, days: int) -> list[SectorMember]: ...
+
+
+class DisclosureSource(Protocol):
+    def disclosures(self, corp_id: str, since: dt.datetime) -> list[Disclosure]: ...
+
+
+class FinancialSource(Protocol):
+    def financials(self, corp_id: str, start_year: int) -> list[FinancialItem]: ...
+
+
+class NewsSource(Protocol):
+    def news(self, query: str, since: dt.datetime) -> list[NewsItem]: ...
+
+
+class MacroSource(Protocol):
+    def macro_points(self, code: str, start: dt.date, end: dt.date) -> list[MacroPoint]: ...
+
+
+class EventSource(Protocol):
+    def events(
+        self, start: dt.date, end: dt.date, symbols: list[str] | None = None
+    ) -> list[Event]: ...
+
+
+class TextWriter(Protocol):
+    def write(self, prompt: str) -> str: ...
+
+
+class Notifier(Protocol):
+    def send(self, message: Message) -> None: ...

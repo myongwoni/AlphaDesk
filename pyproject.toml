@@ -1,0 +1,41 @@
+[project]
+name = "alpha-desk"
+version = "0.1.0"
+description = "주식 투자정보 자동 수집 시스템"
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "jinja2",
+    "python-multipart",
+    "sqlalchemy",
+    "alembic",
+    "apscheduler<4",  # 4.x는 구조가 달라 동기·스레드 방식과 맞지 않는다
+    "pydantic-settings",
+    "httpx",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.uv]
+python-downloads = "never"         # 파이썬을 새로 내려받지 않는다
+python-preference = "only-system"  # WSL에 설치된 파이썬만 쓴다
+cache-dir = ".uv-cache"            # 내려받은 패키지를 프로젝트 안에 둔다
+
+[tool.ruff]
+line-length = 100
+extend-exclude = [".agents", ".claude", ".uv-cache", ".pytest_tmp", ".tmp", "data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "--basetemp=.pytest_tmp"  # 테스트 임시 폴더를 프로젝트 안에 둔다
