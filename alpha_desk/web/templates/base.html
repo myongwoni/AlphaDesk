@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %} · alpha-desk</title>
+<script>
+// 화면 색은 그리기 전에 정한다. 저장소를 못 쓰는 브라우저에서는 기본값(어두운 화면)으로 연다.
+(function () {
+  var theme = 'dark';
+  try { theme = localStorage.getItem('alpha-theme') || 'dark'; } catch (error) { theme = 'dark'; }
+  document.documentElement.dataset.theme = theme;
+})();
+</script>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <a class="brand" href="/">alpha<span>·</span>desk</a>
+    <nav class="nav" aria-label="메뉴">
+      <a href="/"{% if active == "dashboard" %} class="active"{% endif %}>대시보드</a>
+      <a href="/admin"{% if active == "admin" %} class="active"{% endif %}>관리</a>
+    </nav>
+    <div class="top-right">
+      {% if collect_failed is not none %}
+      <a class="pill" href="/admin/collect" title="수집 상태로 이동">
+        {%- if collect_failed %}<i class="dot warn"></i>수집 실패 {{ collect_failed }}건
+        {%- else %}<i class="dot"></i>수집 정상{% endif -%}
+      </a>
+      {% endif %}
+      <button class="btn small" id="theme-btn" type="button"></button>
+    </div>
+  </div>
+</header>
+<main class="page">
+{% block content %}{% endblock %}
+</main>
+<footer class="foot">alpha-desk {{ version }} · 시각은 한국시간</footer>
+<script src="/static/app.js"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

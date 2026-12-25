@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}대시보드{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>대시보드</h1>
+  <nav class="tabs" aria-label="시장">
+    {% for value, label in markets.items() %}
+    <a href="/?market={{ value }}"{% if value == market %} class="active"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+</div>
+
+<div class="grid">
+  <section class="card col-12">
+    <h2>관심종목{% if symbols %} <span class="badge">{{ symbols|length }}종목</span>{% endif %}</h2>
+    {% if symbols %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead>
+          <tr>
+            <th>종목</th>
+            <th class="num">종가</th>
+            <th class="num">등락률</th>
+            <th class="num">거래량 (20일 평균 대비)</th>
+            {% if market == "KR" %}
+            <th class="num">외국인 (억)</th>
+            <th class="num">기관 (억)</th>
+            {% endif %}
+            <th class="num">신규 공시</th>
+            <th class="num">뉴스</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for symbol in symbols %}
+          <tr>
+            <td>{{ symbol.name }}<span class="sub">{{ symbol.code }}</span></td>
+            {% for _ in range(7 if market == "KR" else 5) %}<td class="num flat">-</td>{% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="note">관심종목이 없습니다. <a class="badge" href="/admin/watchlist">관리 화면에서 등록</a></p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

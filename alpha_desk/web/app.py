@@ -1,0 +1,75 @@
+"""FastAPI 앱 구성. 시작 순서는 전체 구조 명세(DG03) 2절을 따른다."""
+
+import datetime as dt
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from http import HTTPStatus
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from alpha_desk.config import Config
+from alpha_desk.db import create_db_engine, create_session_factory, migrate
+from alpha_desk.scheduler import JobContext, Scheduler, fail_stale_runs
+from alpha_desk.seed import seed
+from alpha_desk.web import WEB_DIR, admin, api, pages, render_error
+
+logger = logging.getLogger(__name__)
+
+
+def create_app(config: Config, run_scheduler: bool = True) -> FastAPI:
+    """앱을 만든다. 테스트는 `run_scheduler=False`로 만든다."""
+    # 2. DB 구조를 최신으로 올리고, 꺼지면서 남은 실행 중 이력을 정리한다
+    migrate(config)
+    engine = create_db_engine(config)
+    session_factory = create_session_factory(engine)
+    with session_factory() as session:
+        fail_stale_runs(session, dt.datetime.now(dt.UTC))
+        seed(session)  # 3. 초기 데이터
+        session.commit()
+    # 4. 어댑터 등록은 M2에서 넣는다
+    scheduler = Scheduler(JobContext(config=config, session_factory=session_factory))
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if run_scheduler:
+            scheduler.start(dt.datetime.now(dt.UTC))  # 5~6. 작업 등록, 놓친 작업 실행
+        try:
+            yield
+        finally:
+            scheduler.shutdown()
+            engine.dispose()
+
+    app = FastAPI(title="alpha-desk", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.state.config = config
+    app.state.session_factory = session_factory
+    app.state.scheduler = scheduler
+    app.state.run_scheduler = run_scheduler
+
+    app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
+    app.include_router(pages.router)
+    app.include_router(admin.router)
+    app.include_router(api.router)
+
+    @app.exception_handler(StarletteHTTPException)
+    def http_error(request: Request, exc: StarletteHTTPException) -> HTMLResponse:
+        message = str(exc.detail)
+        if exc.status_code == 404 and message == HTTPStatus.NOT_FOUND.phrase:
+            message = f"요청한 주소가 없습니다: {request.url.path}"
+        return render_error(request, exc.status_code, message)
+
+    @app.exception_handler(RequestValidationError)
+    def invalid_request(request: Request, exc: RequestValidationError) -> HTMLResponse:
+        fields = ", ".join(".".join(str(part) for part in error["loc"]) for error in exc.errors())
+        return render_error(request, 400, f"요청 값이 올바르지 않습니다: {fields}")
+
+    @app.exception_handler(Exception)
+    def unexpected_error(request: Request, exc: Exception) -> HTMLResponse:
+        logger.error("처리하지 못한 예외: %s %s", request.method, request.url.path, exc_info=exc)
+        return render_error(request, 500, f"{type(exc).__name__}: {exc}")
+
+    return app

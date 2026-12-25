@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}관리 · 수집 상태{% endblock %}
+{% macro badge(status) %}<span class="badge {{ badges[status][1] }}">{{ badges[status][0] }}</span>{% endmacro %}
+{% block content %}
+<div class="page-head">
+  <h1>관리</h1>
+  <nav class="subtabs" aria-label="관리 화면">
+    <a href="/admin/watchlist"{% if tab == "watchlist" %} class="active"{% endif %}>관심종목</a>
+    <a href="/admin/collect"{% if tab == "collect" %} class="active"{% endif %}>수집 상태</a>
+  </nav>
+  {% if notice %}<span class="asof">{{ notice }}</span>{% endif %}
+</div>
+
+<div class="grid">
+  <section class="card col-12">
+    <h2>작업 <span class="right" id="refresh-note">5초마다 갱신</span></h2>
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>작업</th><th>예정</th><th>마지막 실행</th><th>결과</th><th class="num">건수</th><th></th></tr></thead>
+        <tbody>
+          {% for job in jobs %}
+          {% set run = last_runs.get(job.name) %}
+          {% set is_running = job.name in running %}
+          <tr data-job="{{ job.name }}">
+            <td>{{ job.label }}</td>
+            <td>{{ job.schedule.label() }}</td>
+            <td data-role="started">{{ run.started_at|kst if run else "-" }}</td>
+            <td data-role="status">{% if is_running %}{{ badge("running") }}{% elif run %}{{ badge(run.status) }}{% else %}-{% endif %}</td>
+            <td class="num" data-role="count">{{ run.row_count if run else "-" }}</td>
+            <td class="num">
+              <form method="post" action="/admin/collect/{{ job.name }}/run">
+                <button class="btn small" type="submit" data-role="run"{% if is_running %} disabled{% endif %}>{{ "실행 중" if is_running else "지금 실행" }}</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card col-12">
+    <h2>수집 이력 <span class="badge">최근 100건</span>
+      <span class="right">
+        {% if failed_only %}<a class="badge fail" href="/admin/collect">실패만 보는 중 · 전체 보기</a>
+        {% else %}<a class="badge" href="/admin/collect?failed=1">실패만 보기</a>{% endif %}
+      </span>
+    </h2>
+    {% if runs %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>시작</th><th>작업</th><th>어댑터</th><th>결과</th><th class="num">건수</th><th class="num">걸린 시간</th></tr></thead>
+        <tbody>
+          {% for run in runs %}
+          <tr>
+            <td>{{ run.started_at|kst }}</td>
+            <td>{{ job_labels.get(run.job, run.job) }}</td>
+            <td>{{ run.adapter or "-" }}</td>
+            <td>{{ badge(run.status) }}</td>
+            <td class="num">{{ run.row_count }}</td>
+            <td class="num">{{ run|duration }}</td>
+          </tr>
+          {% if run.status == "failed" and (run.error_kind or run.error_message) %}
+          <tr><td colspan="6" class="wrap"><p class="error-box">{% if run.error_kind %}<b>{{ run.error_kind }}</b> · {% endif %}{{ run.error_message or "" }}</p></td></tr>
+          {% endif %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="note">{{ "실패한 수집 이력이 없습니다." if failed_only else "수집 이력이 없습니다. 작업이 한 번 실행되면 여기에 쌓입니다." }}</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+// 작업 표만 5초마다 다시 그린다. 수집 이력은 새로고침해야 바뀐다.
+(function () {
+  'use strict';
+  const BADGES = {{ badges|tojson }};
+  const note = document.getElementById('refresh-note');
+  const clock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+
+  function formatTime(iso) {
+    const parts = {};
+    clock.formatToParts(new Date(iso)).forEach(function (part) { parts[part.type] = part.value; });
+    return parts.month + '-' + parts.day + ' ' + parts.hour + ':' + parts.minute;
+  }
+
+  function paint(job, running) {
+    const row = document.querySelector('tr[data-job="' + job.job + '"]');
+    if (!row) return;
+    const status = running ? 'running' : job.status;
+    row.querySelector('[data-role="started"]').textContent = job.started_at ? formatTime(job.started_at) : '-';
+    row.querySelector('[data-role="count"]').textContent = job.row_count === null ? '-' : job.row_count;
+    const cell = row.querySelector('[data-role="status"]');
+    cell.textContent = '';
+    if (status) {
+      const badge = document.createElement('span');
+      badge.className = 'badge ' + BADGES[status][1];
+      badge.textContent = BADGES[status][0];
+      cell.append(badge);
+    } else {
+      cell.textContent = '-';
+    }
+    const button = row.querySelector('[data-role="run"]');
+    button.disabled = running;
+    button.textContent = running ? '실행 중' : '지금 실행';
+  }
+
+  async function refresh() {
+    try {
+      const response = await fetch('/api/collect/status');
+      if (!response.ok) throw new Error('응답 코드 ' + response.status);
+      const data = await response.json();
+      data.jobs.forEach(function (job) { paint(job, data.running.includes(job.job)); });
+      note.textContent = '5초마다 갱신';
+    } catch (error) {
+      console.warn('수집 상태를 갱신하지 못했습니다:', error);
+      note.textContent = '갱신 실패: ' + error.message;
+    }
+  }
+
+  setInterval(refresh, 5000);
+})();
+</script>
+{% endblock %}

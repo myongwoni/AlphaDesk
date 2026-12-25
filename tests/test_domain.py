@@ -1,0 +1,67 @@
+import dataclasses
+
+import pytest
+
+from alpha_desk import domain
+from alpha_desk.domain import AdapterError, ErrorKind
+
+# 어댑터 명세 2절의 표
+SPEC_FIELDS: dict[str, list[str]] = {
+    "DailyBar": ["date", "open", "high", "low", "close", "volume", "trade_value"],
+    "InvestorFlow": ["date", "foreign_net", "institution_net", "individual_net"],
+    "SectorSnapshot": [
+        "code",
+        "name",
+        "date",
+        "change_pct",
+        "return_pct",
+        "member_count",
+        "trade_value",
+    ],
+    "SectorMember": ["code", "name", "change_pct", "return_pct", "trade_value"],
+    "Disclosure": ["source_id", "title", "form_type", "filed_at", "url"],
+    "FinancialItem": ["fiscal_year", "fiscal_period", "account", "value", "currency"],
+    "NewsItem": ["title", "url", "publisher", "published_at", "snippet"],
+    "MacroPoint": ["date", "value"],
+    "Event": ["source_id", "date", "region", "category", "title", "symbol", "note"],
+    "Message": ["title", "sections", "url"],
+    "MessageSection": ["heading", "lines", "is_table"],
+}
+
+SPEC_ERRORS: dict[str, ErrorKind] = {
+    "TemporaryError": ErrorKind.TEMPORARY,
+    "AuthError": ErrorKind.AUTH,
+    "FormatChangedError": ErrorKind.FORMAT_CHANGED,
+    "NotSupportedError": ErrorKind.NOT_SUPPORTED,
+}
+
+
+@pytest.mark.parametrize("name", SPEC_FIELDS)
+def test_format_fields_match_spec(name: str) -> None:
+    fields = [field.name for field in dataclasses.fields(getattr(domain, name))]
+    assert fields == SPEC_FIELDS[name]
+
+
+def test_format_is_immutable() -> None:
+    point = domain.MacroPoint(date=domain.dt.date(2026, 1, 2), value=1.5)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        point.value = 2.0  # type: ignore[misc]
+
+
+def test_optional_field_defaults_to_none() -> None:
+    section = domain.MessageSection(lines=("a",), is_table=False)
+    assert section.heading is None
+
+
+@pytest.mark.parametrize("name", SPEC_ERRORS)
+def test_error_carries_four_items(name: str) -> None:
+    error = getattr(domain, name)("kiwoom", "daily_bars", "시간 초과", '{"rc": 1}')
+    assert isinstance(error, AdapterError)
+    assert (error.adapter, error.operation, error.cause, error.raw_response) == (
+        "kiwoom",
+        "daily_bars",
+        "시간 초과",
+        '{"rc": 1}',
+    )
+    assert error.kind is SPEC_ERRORS[name]
+    assert "kiwoom" in str(error) and "시간 초과" in str(error)

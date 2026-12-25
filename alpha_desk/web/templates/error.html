@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ title }} <small>{{ status_code }}</small></h1>
+</div>
+<section class="card">
+  <p class="error-box">{{ message }}</p>
+  <p class="note"><a class="badge" href="/">대시보드로 돌아가기</a></p>
+</section>
+{% endblock %}

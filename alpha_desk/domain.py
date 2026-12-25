@@ -1,0 +1,214 @@
+"""공통 데이터 형식, 종류가 정해진 값, 어댑터 오류. 어댑터 명세(DG01) 2절·4절을 따른다."""
+
+import datetime as dt
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import ClassVar
+
+# --- 종류가 정해진 값 (DB에는 문자열로 저장한다) ---
+
+
+class Market(StrEnum):
+    KR = "KR"
+    US = "US"
+
+
+class SymbolKind(StrEnum):
+    STOCK = "stock"
+    ETF = "etf"
+    INDEX = "index"
+
+
+class RunStatus(StrEnum):
+    RUNNING = "running"
+    SUCCESS = "success"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class ErrorKind(StrEnum):
+    TEMPORARY = "temporary"
+    AUTH = "auth"
+    FORMAT_CHANGED = "format_changed"
+    NOT_SUPPORTED = "not_supported"
+    UNEXPECTED = "unexpected"
+
+
+class SectorGroupKind(StrEnum):
+    THEME = "theme"
+    INDUSTRY = "industry"
+    ETF = "etf"
+    CUSTOM = "custom"
+
+
+class FiscalPeriod(StrEnum):
+    Q1 = "Q1"
+    Q2 = "Q2"
+    Q3 = "Q3"
+    Q4 = "Q4"
+    FY = "FY"
+
+
+class Account(StrEnum):
+    REVENUE = "revenue"
+    OPERATING_INCOME = "operating_income"
+    NET_INCOME = "net_income"
+    EQUITY = "equity"
+    SHARES = "shares"
+
+
+class Region(StrEnum):
+    KR = "KR"
+    US = "US"
+    ETC = "ETC"
+
+
+class EventCategory(StrEnum):
+    DATA = "data"
+    POLICY = "policy"
+    MARKET = "market"
+    EARNINGS = "earnings"
+    POLITICS = "politics"
+    OTHER = "other"
+
+
+# --- 공통 데이터 형식 (값을 바꿀 수 없다. "(선택)" 항목만 None을 허용한다) ---
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class DailyBar:
+    date: dt.date
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: int
+    trade_value: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class InvestorFlow:
+    date: dt.date
+    foreign_net: int
+    institution_net: int
+    individual_net: int
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class SectorSnapshot:
+    code: str
+    name: str
+    date: dt.date
+    change_pct: float
+    return_pct: float
+    member_count: int | None = None
+    trade_value: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class SectorMember:
+    code: str
+    name: str
+    change_pct: float
+    return_pct: float
+    trade_value: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Disclosure:
+    source_id: str
+    title: str
+    form_type: str | None = None
+    filed_at: dt.datetime
+    url: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class FinancialItem:
+    fiscal_year: int
+    fiscal_period: FiscalPeriod
+    account: Account
+    value: int
+    currency: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class NewsItem:
+    title: str
+    url: str
+    publisher: str
+    published_at: dt.datetime
+    snippet: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class MacroPoint:
+    date: dt.date
+    value: float
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Event:
+    source_id: str
+    date: dt.date
+    region: Region
+    category: EventCategory
+    title: str
+    symbol: str | None = None
+    note: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class MessageSection:
+    heading: str | None = None
+    lines: tuple[str, ...]
+    is_table: bool
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Message:
+    title: str
+    sections: tuple[MessageSection, ...]
+    url: str | None = None
+
+
+# --- 어댑터 오류 ---
+
+
+class AdapterError(Exception):
+    """어댑터가 밖으로 내는 오류의 공통 부모."""
+
+    kind: ClassVar[ErrorKind]
+
+    def __init__(
+        self, adapter: str, operation: str, cause: str, raw_response: str | None = None
+    ) -> None:
+        super().__init__(f"[{adapter}] {operation}: {cause}")
+        self.adapter = adapter
+        self.operation = operation
+        self.cause = cause
+        self.raw_response = raw_response
+
+
+class TemporaryError(AdapterError):
+    """네트워크 장애, 시간 초과, 호출 한도 초과, 서버 오류."""
+
+    kind = ErrorKind.TEMPORARY
+
+
+class AuthError(AdapterError):
+    """키 없음, 만료, 권한 없음."""
+
+    kind = ErrorKind.AUTH
+
+
+class FormatChangedError(AdapterError):
+    """필수 항목 누락, 형식 불일치."""
+
+    kind = ErrorKind.FORMAT_CHANGED
+
+
+class NotSupportedError(AdapterError):
+    """지원하지 않는 시장·종류."""
+
+    kind = ErrorKind.NOT_SUPPORTED
