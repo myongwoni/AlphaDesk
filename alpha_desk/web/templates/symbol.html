@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}{{ symbol.name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ symbol.name }} <small>{{ symbol.code }} · {{ market_label }}</small></h1>
+  {% if symbol.is_watch %}<span class="badge new">관심종목</span>{% endif %}
+  {% if quote.date %}<span class="asof">기준일 {{ quote.date|day }}</span>{% endif %}
+</div>
+
+<div class="grid">
+  <section class="card col-4 stat">
+    <div class="name">종가</div>
+    <div class="value">{{ quote.close|price(symbol) }}</div>
+    <div class="chg {{ quote|change_direction }}">{{ quote|change }}</div>
+  </section>
+
+  <section class="card col-8">
+    <h2>요약</h2>
+    <div class="kv">
+      <div><span>PER</span><b>-</b></div>
+      <div><span>PBR</span><b>-</b></div>
+      <div><span>ROE</span><b>-</b></div>
+      <div><span>거래량</span><b>{{ quote.volume|volume }}</b></div>
+      <div><span>거래량 (20일 평균 대비)</span><b>{{ quote.volume_ratio|ratio }}</b></div>
+      <div><span>20일 수익률</span><b class="{{ quote.return_20d|direction }}">{{ quote.return_20d|pct }}</b></div>
+    </div>
+  </section>
+
+  <section class="card col-12">
+    {% if quote.date %}
+    <h2>가격
+      <span class="seg right" id="range">
+        <button class="btn small" type="button" data-value="60">3개월</button>
+        <button class="btn small active" type="button" data-value="250">1년</button>
+        <button class="btn small" type="button" data-value="1250">5년</button>
+      </span>
+    </h2>
+    <div class="chart" id="price-chart" data-src="/api/symbols/{{ symbol.id }}/bars" data-precision="{{ price_precision }}"></div>
+    {% else %}
+    <h2>가격</h2>
+    <p class="note">일봉이 없어 차트를 그리지 못했습니다. 일봉은 관심종목으로 등록한 뒤 수집 작업이 끝나면 쌓입니다. <a class="badge" href="/admin/watchlist">관심종목 등록</a> <a class="badge" href="/admin/collect">수집 상태 확인</a></p>
+    {% endif %}
+  </section>
+
+  {% if show_flows %}
+  <section class="card col-12">
+    {% if has_flows %}
+    <h2>수급 <span class="right">최근 60거래일 누적 순매수 (억 원)</span></h2>
+    <div class="chart mid" id="flow-chart" data-src="/api/symbols/{{ symbol.id }}/flows"></div>
+    <p class="legend">
+      <span><i style="background: var(--accent)"></i>외국인</span>
+      <span><i style="background: var(--line-2)"></i>기관</span>
+      <span><i style="background: var(--muted)"></i>개인</span>
+    </p>
+    {# 기본은 접힌 상태다. 막대 차트는 처음 펼칠 때 chart.js가 그린다. #}
+    <details id="flow-bars">
+      <summary class="note" style="cursor: pointer">일별 순매수 (억 원)</summary>
+      {% for key, color, label in [("foreign_net", "--accent", "외국인"), ("institution_net", "--line-2", "기관"), ("individual_net", "--muted", "개인")] %}
+      <p class="legend"><span><i style="background: var({{ color }})"></i>{{ label }}</span></p>
+      <div class="chart" data-flow="{{ key }}" data-color="{{ color }}" style="height: {{ 136 if loop.last else 110 }}px"></div>
+      {% endfor %}
+    </details>
+    {% else %}
+    <h2>수급</h2>
+    <p class="note">수급 데이터가 없습니다. 수급은 국내 관심종목(주식)만 받으며, 수집 작업이 끝나면 쌓입니다. <a class="badge" href="/admin/collect">수집 상태 확인</a></p>
+    {% endif %}
+  </section>
+  {% endif %}
+</div>
+{% endblock %}
+{% block foot %}{% if quote.date or has_flows %} · 차트: TradingView Lightweight Charts™ Copyright (с) 2025 TradingView, Inc. <a href="https://www.tradingview.com/" target="_blank" rel="noopener">https://www.tradingview.com/</a>{% endif %}{% endblock %}
+{% block scripts %}
+{% if quote.date or has_flows %}
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js" integrity="sha384-oqMcaI4Wk8y8LxBb5ZeIshGgv++WObZxJFlX2Q4YR6G15wDLNptTLuNelkiGmQzX" crossorigin="anonymous"></script>
+<script src="/static/chart.js"></script>
+{% endif %}
+{% endblock %}

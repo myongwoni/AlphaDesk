@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from alpha_desk import routing
 from alpha_desk.config import Config
 from alpha_desk.db import create_db_engine, create_session_factory, migrate
 from alpha_desk.scheduler import JobContext, Scheduler, fail_stale_runs
@@ -31,7 +32,7 @@ def create_app(config: Config, run_scheduler: bool = True) -> FastAPI:
         fail_stale_runs(session, dt.datetime.now(dt.UTC))
         seed(session)  # 3. 초기 데이터
         session.commit()
-    # 4. 어댑터 등록은 M2에서 넣는다
+    routing.register_adapters(config)  # 4. 어댑터 등록
     scheduler = Scheduler(JobContext(config=config, session_factory=session_factory))
 
     @asynccontextmanager
@@ -70,6 +71,8 @@ def create_app(config: Config, run_scheduler: bool = True) -> FastAPI:
     @app.exception_handler(Exception)
     def unexpected_error(request: Request, exc: Exception) -> HTMLResponse:
         logger.error("처리하지 못한 예외: %s %s", request.method, request.url.path, exc_info=exc)
-        return render_error(request, 500, f"{type(exc).__name__}: {exc}")
+        # 예외 본문에는 경로나 쿼리 같은 내부 정보가 들어갈 수 있어 화면에는 종류만 적는다
+        message = f"{type(exc).__name__}: 자세한 내용은 서버 로그를 확인하세요"
+        return render_error(request, 500, message)
 
     return app

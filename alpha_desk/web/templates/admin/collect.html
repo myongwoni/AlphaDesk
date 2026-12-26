@@ -12,7 +12,7 @@
 </div>
 
 <div class="grid">
-  <section class="card col-12">
+  <section class="card col-7">
     <h2>작업 <span class="right" id="refresh-note">5초마다 갱신</span></h2>
     <div class="table-wrap">
       <table class="data">
@@ -39,6 +39,29 @@
     </div>
   </section>
 
+  <section class="card col-5">
+    <h2>어댑터</h2>
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>어댑터</th><th>상태</th><th></th></tr></thead>
+        <tbody>
+          {% for name, available in adapters %}
+          <tr>
+            <td>{{ name }}</td>
+            <td><i class="dot{% if not available %} off{% endif %}"></i> {{ "설정됨" if available else "미설정" }}</td>
+            <td class="num">
+              <form method="post" action="/admin/collect/adapters/{{ name }}/check">
+                <button class="btn small" type="submit"{% if not available %} disabled{% endif %}>점검</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="note">키와 토큰은 화면에 보여 주지 않는다. 미설정인 어댑터는 건너뛴다.</p>
+  </section>
+
   <section class="card col-12">
     <h2>수집 이력 <span class="badge">최근 100건</span>
       <span class="right">
@@ -60,8 +83,16 @@
             <td class="num">{{ run.row_count }}</td>
             <td class="num">{{ run|duration }}</td>
           </tr>
-          {% if run.status == "failed" and (run.error_kind or run.error_message) %}
-          <tr><td colspan="6" class="wrap"><p class="error-box">{% if run.error_kind %}<b>{{ run.error_kind }}</b> · {% endif %}{{ run.error_message or "" }}</p></td></tr>
+          {# 성공인데 형식 변경이 남은 행: 앞 어댑터가 형식 변경 오류를 냈고 뒤 어댑터가 대신 받았다 #}
+          {% set replaced = run.status == "success" and run.error_kind == "format_changed" %}
+          {% if replaced or (run.status == "failed" and (run.error_kind or run.error_message)) %}
+          <tr><td colspan="6" class="wrap">
+            {% if replaced %}<p class="note"><span class="badge warn">형식 변경(다른 어댑터가 대신 수집)</span> {{ run.error_message or "" }}</p>
+            {% else %}<p class="error-box">{% if run.error_kind %}<b>{{ run.error_kind }}</b> · {% endif %}{{ run.error_message or "" }}</p>{% endif %}
+            {% if run.error_kind == "format_changed" and run.raw_response %}
+            <details><summary>원본 응답</summary><pre style="white-space: pre-wrap; overflow-wrap: anywhere">{{ run.raw_response }}</pre></details>
+            {% endif %}
+          </td></tr>
           {% endif %}
           {% endfor %}
         </tbody>

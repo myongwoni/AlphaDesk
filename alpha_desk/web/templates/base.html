@@ -36,7 +36,7 @@
 <main class="page">
 {% block content %}{% endblock %}
 </main>
-<footer class="foot">alpha-desk {{ version }} · 시각은 한국시간</footer>
+<footer class="foot">alpha-desk {{ version }} · 시각은 한국시간{% block foot %}{% endblock %}</footer>
 <script src="/static/app.js"></script>
 {% block scripts %}{% endblock %}
 </body>

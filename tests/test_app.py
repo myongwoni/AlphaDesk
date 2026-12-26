@@ -25,7 +25,9 @@ def test_unhandled_error_is_500_page(app: FastAPI) -> None:
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.get("/boom")
     assert response.status_code == 500
-    assert "RuntimeError: 터짐" in response.text
+    # 예외 종류만 보여 주고 본문은 로그에만 남긴다
+    assert "RuntimeError" in response.text and "서버 로그를 확인하세요" in response.text
+    assert "터짐" not in response.text
 
 
 def test_static_files_are_served(client: TestClient) -> None:

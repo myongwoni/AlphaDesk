@@ -8,9 +8,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from alpha_desk import queries
-from alpha_desk.domain import Market
-from alpha_desk.web import get_session, render
+from alpha_desk import queries, routing
+from alpha_desk.domain import Market, SymbolKind
+from alpha_desk.web import get_session, price_precision, render
 
 router = APIRouter()
 
@@ -29,13 +29,49 @@ def dashboard(
     request: Request, session: Annotated[Session, Depends(get_session)], market: str = Market.KR
 ) -> HTMLResponse:
     selected = parse_market(market)
+    indices = queries.quotes(session, queries.indices(session, selected))
+    quotes = queries.quotes(session, queries.watchlist(session, selected))
+    # 기본 정렬은 등락률 내림차순이고 등락률이 없는 종목은 뒤에 둔다
+    quotes.sort(key=lambda quote: (quote.change_pct is None, -(quote.change_pct or 0)))
+    # 기준일은 지수의 가장 최근 날짜이고, 지수 일봉이 없으면 관심종목에서 찾는다
+    index_dates = [quote.date for quote in indices if quote.date]
+    watch_dates = [quote.date for quote in quotes if quote.date]
+    kiwoom = routing.get("kiwoom")
     context = {
         "active": "dashboard",
         "market": selected,
         "markets": MARKET_LABELS,
-        "symbols": queries.watchlist(session, selected),
+        "indices": indices,
+        "quotes": quotes,
+        "as_of": max(index_dates or watch_dates, default=None),
+        # 키가 없어서 일봉을 한 번도 받지 못한 상태. 이유와 할 일을 화면에 적는다
+        "kiwoom_missing": not (index_dates or watch_dates)
+        and (kiwoom is None or not kiwoom.available()),
     }
     return render(request, session, "dashboard.html", context)
+
+
+@router.get("/symbols/{market}/{code}")
+def symbol_detail(
+    market: str, code: str, request: Request, session: Annotated[Session, Depends(get_session)]
+) -> HTMLResponse:
+    # 주소의 시장이 틀린 것도 없는 종목으로 본다
+    symbol = queries.find_symbol(session, Market(market), code) if market in MARKET_LABELS else None
+    if symbol is None:
+        raise HTTPException(404, f"종목을 찾지 못했습니다: {market} {code}")
+    # 수급은 국내 주식만 받는다. 지수와 ETF에는 구역을 두지 않는다
+    show_flows = symbol.market == Market.KR and symbol.kind == SymbolKind.STOCK
+    context = {
+        "active": "dashboard",
+        "symbol": symbol,
+        "market_label": MARKET_LABELS[Market(symbol.market)],
+        "quote": queries.quotes(session, [symbol])[0],
+        "price_precision": price_precision(symbol),
+        "show_flows": show_flows,
+        # 일봉이 없어도 수급 행이 있으면 수급 차트를 그린다
+        "has_flows": show_flows and bool(queries.recent_flows(session, symbol.id, 1)),
+    }
+    return render(request, session, "symbol.html", context)
 
 
 @router.get("/health")
