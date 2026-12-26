@@ -1,0 +1,35 @@
+{
+ "api_id": "ka10081",
+ "path": "/api/dostk/chart",
+ "request_body": {
+  "stk_cd": "999999",
+  "base_dt": "20261226",
+  "upd_stkpc_tp": "1"
+ },
+ "http_status": 200,
+ "response_headers": {
+  "cont-yn": "N",
+  "next-key": ""
+ },
+ "response_body": {
+  "stk_cd": "999999",
+  "stk_dt_pole_chart_qry": [
+   {
+    "cur_prc": "",
+    "trde_qty": "",
+    "trde_prica": "",
+    "dt": "",
+    "open_pric": "",
+    "high_pric": "",
+    "low_pric": "",
+    "pred_pre": "",
+    "pred_pre_sig": "",
+    "trde_tern_rt": "",
+    "upd_stkpc_tp": "",
+    "upd_rt": ""
+   }
+  ],
+  "return_code": 0,
+  "return_msg": "정상적으로 처리되었습니다"
+ }
+}

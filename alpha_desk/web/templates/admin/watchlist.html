@@ -25,6 +25,7 @@
       <label class="field">이름<input type="text" name="name" value="{{ form.name }}" placeholder="종목 이름" size="18"></label>
       <button class="btn primary" type="submit">등록</button>
     </form>
+    <p class="note">등록하면 과거 5년 치 일봉을 받기 시작합니다.</p>
     {% for field, reason in errors.items() %}
     <p class="error-box">{{ {"market": "시장", "code": "코드", "name": "이름"}[field] }}: {{ reason }}</p>
     {% endfor %}
@@ -39,11 +40,12 @@
         <tbody>
           {% for symbol in symbols %}
           {% set off = " class=\"flat\""|safe if not symbol.is_active else "" %}
+          {% set load = load_states[symbol.id] %}
           <tr>
             <td>{{ markets[symbol.market] }}</td>
             <td{{ off }}>{{ symbol.name }}<span class="sub">{{ symbol.code }}</span></td>
-            <td class="flat">-</td>
-            <td><span class="badge">대기</span></td>
+            <td{{ off if symbol.price_source else " class=\"flat\""|safe }}>{{ symbol.price_source or "-" }}</td>
+            <td><span class="badge {{ load_badges[load.status][1] }}">{{ load_badges[load.status][0] }}</span>{% if load.last_date %}<span class="sub">~ {{ load.last_date }}</span>{% endif %}</td>
             <td class="flat">-</td>
             <td{{ off }}>{{ "켜짐" if symbol.is_active else "꺼짐" }}</td>
             <td class="num">

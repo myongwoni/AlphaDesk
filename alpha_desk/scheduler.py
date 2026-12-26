@@ -11,11 +11,11 @@ from zoneinfo import ZoneInfo
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
 from alpha_desk import settings
-from alpha_desk.config import Config
-from alpha_desk.domain import AdapterError, ErrorKind, RunStatus
+from alpha_desk.collectors import JobContext, JobResult, flows, merge_results, prices
+from alpha_desk.domain import AdapterError, ErrorKind, FormatChangedError, Market, RunStatus
 from alpha_desk.models import CollectRun
 
 logger = logging.getLogger(__name__)
@@ -23,18 +23,6 @@ logger = logging.getLogger(__name__)
 KST = ZoneInfo("Asia/Seoul")
 SHUTDOWN_WAIT_SECONDS = 30
 STALE_RUN_MESSAGE = "이전 실행이 중단됨"
-
-
-@dataclass(frozen=True)
-class JobContext:
-    config: Config
-    session_factory: sessionmaker[Session]
-
-
-@dataclass(frozen=True)
-class JobResult:
-    row_count: int = 0
-    failed_targets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -81,7 +69,23 @@ def cleanup(context: JobContext) -> JobResult:
     return JobResult(row_count=deleted)
 
 
-JOBS: tuple[Job, ...] = (Job("cleanup", "수집 이력 정리", cleanup, Schedule(dt.time(4, 0))),)
+def collect_kr(context: JobContext) -> JobResult:
+    """국내 수집. 단계를 차례로 실행하고 결과를 합친다."""
+    today = dt.datetime.now(KST).date()
+    return merge_results(prices.collect(context, Market.KR, today), flows.collect(context, today))
+
+
+def collect_us(context: JobContext) -> JobResult:
+    """미국 수집. 한국시간 아침에 실행하므로 요청 종료일은 한국시간 오늘이면 충분하다."""
+    today = dt.datetime.now(KST).date()
+    return merge_results(prices.collect(context, Market.US, today))
+
+
+JOBS: tuple[Job, ...] = (
+    Job("collect_kr", "국내 수집", collect_kr, Schedule(dt.time(18, 0), "mon-fri")),
+    Job("collect_us", "미국 수집", collect_us, Schedule(dt.time(7, 30), "tue-sat")),
+    Job("cleanup", "수집 이력 정리", cleanup, Schedule(dt.time(4, 0))),
+)
 
 
 def fail_stale_runs(session: Session, now: dt.datetime) -> int:
@@ -135,18 +139,38 @@ class Scheduler:
                 logger.exception("작업 %s 실패", name)
                 kind = exc.kind if isinstance(exc, AdapterError) else ErrorKind.UNEXPECTED
                 self._record_finish(
-                    run_id, RunStatus.FAILED, error_kind=kind, error_message=str(exc) or repr(exc)
+                    run_id,
+                    RunStatus.FAILED,
+                    adapter=exc.adapter if isinstance(exc, AdapterError) else None,
+                    error_kind=kind,
+                    error_message=str(exc) or repr(exc),
+                    raw_response=exc.raw_response if isinstance(exc, FormatChangedError) else None,
                 )
             else:
+                adapter = ", ".join(result.adapters) or None
                 if result.failed_targets:
                     message = "실패한 대상: " + ", ".join(result.failed_targets)
                     logger.warning("작업 %s: %s", name, message)
                     self._record_finish(
-                        run_id, RunStatus.FAILED, row_count=result.row_count, error_message=message
+                        run_id,
+                        RunStatus.FAILED,
+                        row_count=result.row_count,
+                        adapter=adapter,
+                        error_kind=result.error_kind,
+                        error_message=message,
+                        raw_response=result.raw_response,
                     )
                 else:
                     logger.info("작업 %s 성공: %d건", name, result.row_count)
-                    self._record_finish(run_id, RunStatus.SUCCESS, row_count=result.row_count)
+                    # 다른 어댑터가 대신 받아 성공했어도 형식 변경의 흔적은 이력에 남긴다
+                    self._record_finish(
+                        run_id,
+                        RunStatus.SUCCESS,
+                        row_count=result.row_count,
+                        adapter=adapter,
+                        error_kind=result.error_kind,
+                        raw_response=result.raw_response,
+                    )
         finally:
             lock.release()
         return True
@@ -215,14 +239,18 @@ class Scheduler:
         run_id: int,
         status: RunStatus,
         row_count: int = 0,
+        adapter: str | None = None,
         error_kind: ErrorKind | None = None,
         error_message: str | None = None,
+        raw_response: str | None = None,
     ) -> None:
         with self._context.session_factory() as session:
             run = session.get_one(CollectRun, run_id)
             run.status = status
             run.finished_at = dt.datetime.now(dt.UTC)
             run.row_count = row_count
+            run.adapter = adapter
             run.error_kind = error_kind
             run.error_message = error_message
+            run.raw_response = raw_response
             session.commit()

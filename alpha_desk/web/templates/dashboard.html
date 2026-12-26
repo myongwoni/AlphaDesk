@@ -1,5 +1,8 @@
 {% extends "base.html" %}
 {% block title %}대시보드{% endblock %}
+{% macro num(text, sort, class="") -%}
+<td class="num{% if sort is none %} flat{% elif class %} {{ class }}{% endif %}" data-sort="{{ "" if sort is none else sort }}">{{ text }}</td>
+{%- endmacro %}
 {% block content %}
 <div class="page-head">
   <h1>대시보드</h1>
@@ -8,19 +11,36 @@
     <a href="/?market={{ value }}"{% if value == market %} class="active"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>
+  {% if as_of %}<span class="asof">기준일 {{ as_of|day }}</span>{% endif %}
 </div>
 
 <div class="grid">
+  {% if kiwoom_missing %}
   <section class="card col-12">
-    <h2>관심종목{% if symbols %} <span class="badge">{{ symbols|length }}종목</span>{% endif %}</h2>
-    {% if symbols %}
+    <h2>키움 키가 설정되지 않았습니다</h2>
+    <p class="note">시세를 받지 못했습니다. <code>.env</code>에 <code>KIWOOM_APP_KEY</code>, <code>KIWOOM_SECRET_KEY</code>를 넣고 다시 시작하세요.</p>
+  </section>
+  {% endif %}
+
+  {% for quote in indices %}
+  <section class="card col-3 stat">
+    <div class="name">{{ quote.symbol.name }}</div>
+    <div class="value">{{ quote.close|price(quote.symbol) }}</div>
+    <div class="chg {{ quote|change_direction }}">{{ quote|change }}</div>
+    <div class="meta">{{ quote.date|day }}</div>
+  </section>
+  {% endfor %}
+
+  <section class="card col-12">
+    <h2>관심종목{% if quotes %} <span class="badge">{{ quotes|length }}종목</span> <span class="right">열 제목을 누르면 정렬</span>{% endif %}</h2>
+    {% if quotes %}
     <div class="table-wrap">
-      <table class="data">
+      <table class="data" data-sortable>
         <thead>
           <tr>
             <th>종목</th>
             <th class="num">종가</th>
-            <th class="num">등락률</th>
+            <th class="num" data-dir="desc">등락률</th>
             <th class="num">거래량 (20일 평균 대비)</th>
             {% if market == "KR" %}
             <th class="num">외국인 (억)</th>
@@ -31,10 +51,18 @@
           </tr>
         </thead>
         <tbody>
-          {% for symbol in symbols %}
+          {% for quote in quotes %}
           <tr>
-            <td>{{ symbol.name }}<span class="sub">{{ symbol.code }}</span></td>
-            {% for _ in range(7 if market == "KR" else 5) %}<td class="num flat">-</td>{% endfor %}
+            <td data-sort="{{ quote.symbol.name }}"><a href="/symbols/{{ quote.symbol.market }}/{{ quote.symbol.code }}">{{ quote.symbol.name }}</a><span class="sub">{{ quote.symbol.code }}</span></td>
+            {{ num(quote.close|price(quote.symbol), quote.close) }}
+            {{ num(quote.change_pct|pct, quote.change_pct, quote.change_pct|direction) }}
+            {{ num(quote.volume_ratio|ratio, quote.volume_ratio) }}
+            {% if market == "KR" %}
+            {{ num(quote.foreign_net|eok, quote.foreign_net, quote.foreign_net|eok_direction) }}
+            {{ num(quote.institution_net|eok, quote.institution_net, quote.institution_net|eok_direction) }}
+            {% endif %}
+            {{ num("-", none) }}
+            {{ num("-", none) }}
           </tr>
           {% endfor %}
         </tbody>

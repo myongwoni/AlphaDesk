@@ -1,0 +1,18 @@
+{
+ "api_id": "ka10081",
+ "path": "/api/dostk/chart",
+ "request_body": {
+  "stk_cd": "005930",
+  "base_dt": "20261226",
+  "upd_stkpc_tp": "1"
+ },
+ "http_status": 429,
+ "response_headers": {
+  "cont-yn": "N",
+  "next-key": ""
+ },
+ "response_body": {
+  "return_msg": "허용된 요청 개수를 초과하였습니다[1700:허용된 API 요청 개수를 초과하였습니다. 유량=3, API ID=ka10081]",
+  "return_code": 5
+ }
+}
