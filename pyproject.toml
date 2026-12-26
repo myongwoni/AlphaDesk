@@ -15,6 +15,7 @@ dependencies = [
     "apscheduler<4",  # 4.x는 구조가 달라 동기·스레드 방식과 맞지 않는다
     "pydantic-settings",
     "httpx",
+    "yfinance>=1.9.0",
 ]
 
 [dependency-groups]

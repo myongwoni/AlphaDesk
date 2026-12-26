@@ -20,3 +20,6 @@ __pycache__/
 .uv-cache/
 .pytest_tmp/
 .tmp/
+
+# 키 원본 파일
+Keys/
