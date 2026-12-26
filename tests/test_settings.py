@@ -22,3 +22,13 @@ def test_unknown_key_raises(session: Session) -> None:
         settings.get(session, "no.such.key")
     with pytest.raises(KeyError):
         settings.put(session, "no.such.key", 1)
+
+
+def test_m2_defaults(session: Session) -> None:
+    assert settings.get(session, "backfill.years") == 5
+    assert settings.get(session, "route.daily_bars") == {
+        "KR": ["kiwoom"],
+        "US": ["kiwoom", "yahoo"],
+        "US_INDEX": ["yahoo"],
+    }
+    assert settings.get(session, "route.investor_flows") == {"KR": ["kiwoom"]}

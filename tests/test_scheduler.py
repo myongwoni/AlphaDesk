@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from alpha_desk import settings
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
-from alpha_desk.domain import AuthError, ErrorKind, RunStatus
+from alpha_desk.domain import AuthError, ErrorKind, FormatChangedError, RunStatus
 from alpha_desk.models import CollectRun
 from alpha_desk.scheduler import (
     JOBS,
@@ -86,6 +86,59 @@ def test_run_job_adapter_error_records_its_kind(context: JobContext, session: Se
     assert "키 만료" in run.error_message
 
 
+def test_run_job_records_adapters_on_success(context: JobContext, session: Session) -> None:
+    result = JobResult(row_count=4, adapters=("kiwoom", "yahoo"))
+    _scheduler(context, lambda _: result).run_job("sample")
+    (run,) = _runs(session)
+    assert (run.status, run.adapter, run.raw_response) == (RunStatus.SUCCESS, "kiwoom, yahoo", None)
+
+
+def test_run_job_success_keeps_format_changed_trace(context: JobContext, session: Session) -> None:
+    # 다른 어댑터가 대신 받아 실패 대상이 없는 경우다. 상태는 성공 그대로다
+    result = JobResult(
+        row_count=4,
+        adapters=("kiwoom", "yahoo"),
+        error_kind=ErrorKind.FORMAT_CHANGED,
+        raw_response="원본",
+    )
+    _scheduler(context, lambda _: result).run_job("sample")
+    (run,) = _runs(session)
+    assert (run.status, run.row_count, run.error_message) == (RunStatus.SUCCESS, 4, None)
+    assert (run.error_kind, run.raw_response) == (ErrorKind.FORMAT_CHANGED, "원본")
+
+
+def test_run_job_failed_targets_records_kind_and_raw_response(
+    context: JobContext, session: Session
+) -> None:
+    result = JobResult(
+        row_count=1,
+        failed_targets=("KR:005930",),
+        adapters=("kiwoom",),
+        error_kind=ErrorKind.FORMAT_CHANGED,
+        raw_response='{"return_code": 0}',
+    )
+    _scheduler(context, lambda _: result).run_job("sample")
+    (run,) = _runs(session)
+    assert (run.status, run.row_count, run.adapter) == (RunStatus.FAILED, 1, "kiwoom")
+    assert (run.error_kind, run.raw_response) == (ErrorKind.FORMAT_CHANGED, '{"return_code": 0}')
+    assert "KR:005930" in run.error_message
+
+
+def test_run_job_format_changed_exception_records_raw_response(
+    context: JobContext, session: Session
+) -> None:
+    def boom(_: JobContext) -> JobResult:
+        raise FormatChangedError("kiwoom", "daily_bars", "종가 없음", raw_response="원본")
+
+    _scheduler(context, boom).run_job("sample")
+    (run,) = _runs(session)
+    assert (run.error_kind, run.adapter, run.raw_response) == (
+        ErrorKind.FORMAT_CHANGED,
+        "kiwoom",
+        "원본",
+    )
+
+
 def test_run_job_already_running_is_skipped(context: JobContext, session: Session) -> None:
     started, release = threading.Event(), threading.Event()
 
@@ -159,6 +212,19 @@ def test_missed_jobs_compares_next_due_time(context: JobContext, session: Sessio
     assert scheduler.missed_jobs(dt.datetime(2026, 1, 3, 4, 0, tzinfo=KST)) == ["sample"]
 
 
+def test_missed_jobs_weekday_schedule_skips_the_weekend(
+    context: JobContext, session: Session
+) -> None:
+    job = Job("sample", "시험 작업", lambda _: JobResult(), Schedule(dt.time(18, 0), "mon-fri"))
+    scheduler = Scheduler(context, [job])
+    # 2026-01-02는 금요일이다. 다음 예정 시각은 월요일 18:00이다
+    _add_run(session, RunStatus.SUCCESS, dt.datetime(2026, 1, 2, 18, 0, 5, tzinfo=KST))
+    assert scheduler.missed_jobs(dt.datetime(2026, 1, 3, 19, 0, tzinfo=KST)) == []  # 토요일
+    assert scheduler.missed_jobs(dt.datetime(2026, 1, 4, 19, 0, tzinfo=KST)) == []  # 일요일
+    assert scheduler.missed_jobs(dt.datetime(2026, 1, 5, 17, 59, tzinfo=KST)) == []
+    assert scheduler.missed_jobs(dt.datetime(2026, 1, 5, 18, 0, tzinfo=KST)) == ["sample"]
+
+
 def test_fail_stale_runs_marks_running_as_failed(session: Session) -> None:
     started = dt.datetime(2026, 1, 2, tzinfo=dt.UTC)
     _add_run(session, RunStatus.RUNNING, started)
@@ -176,9 +242,12 @@ def test_fail_stale_runs_marks_running_as_failed(session: Session) -> None:
     assert done.status == RunStatus.SUCCESS
 
 
-def test_job_table_has_daily_cleanup() -> None:
-    (job,) = JOBS
-    assert (job.name, job.label, job.schedule) == ("cleanup", "수집 이력 정리", DAILY_4AM)
+def test_job_table_has_collect_jobs_and_daily_cleanup() -> None:
+    assert [(job.name, job.label, job.schedule) for job in JOBS] == [
+        ("collect_kr", "국내 수집", Schedule(dt.time(18, 0), "mon-fri")),
+        ("collect_us", "미국 수집", Schedule(dt.time(7, 30), "tue-sat")),
+        ("cleanup", "수집 이력 정리", DAILY_4AM),
+    ]
 
 
 def test_start_registers_jobs_and_runs_missed(context: JobContext, session: Session) -> None:

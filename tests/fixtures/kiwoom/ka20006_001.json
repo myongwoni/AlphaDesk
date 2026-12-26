@@ -1,0 +1,110 @@
+{
+ "api_id": "ka20006",
+ "path": "/api/dostk/chart",
+ "request_body": {
+  "inds_cd": "001",
+  "base_dt": "20261226"
+ },
+ "http_status": 200,
+ "response_headers": {
+  "cont-yn": "Y",
+  "next-key": "00120240708"
+ },
+ "response_body": {
+  "inds_cd": "001",
+  "inds_dt_pole_qry": [
+   {
+    "cur_prc": "524643",
+    "trde_qty": "166544",
+    "dt": "20261224",
+    "open_pric": "529332",
+    "high_pric": "529760",
+    "low_pric": "523048",
+    "trde_prica": "10979438"
+   },
+   {
+    "cur_prc": "522344",
+    "trde_qty": "207095",
+    "dt": "20261223",
+    "open_pric": "520064",
+    "high_pric": "531277",
+    "low_pric": "517749",
+    "trde_prica": "12823497"
+   },
+   {
+    "cur_prc": "517341",
+    "trde_qty": "169452",
+    "dt": "20261222",
+    "open_pric": "526163",
+    "high_pric": "528979",
+    "low_pric": "515249",
+    "trde_prica": "12016258"
+   },
+   {
+    "cur_prc": "529034",
+    "trde_qty": "207619",
+    "dt": "20261221",
+    "open_pric": "521294",
+    "high_pric": "530579",
+    "low_pric": "515603",
+    "trde_prica": "15608180"
+   },
+   {
+    "cur_prc": "515048",
+    "trde_qty": "227718",
+    "dt": "20261218",
+    "open_pric": "514557",
+    "high_pric": "523644",
+    "low_pric": "511376",
+    "trde_prica": "17512801"
+   },
+   {
+    "cur_prc": "515366",
+    "trde_qty": "211023",
+    "dt": "20261217",
+    "open_pric": "519230",
+    "high_pric": "519230",
+    "low_pric": "510324",
+    "trde_prica": "13738220"
+   },
+   {
+    "cur_prc": "503969",
+    "trde_qty": "252765",
+    "dt": "20261216",
+    "open_pric": "488331",
+    "high_pric": "507962",
+    "low_pric": "486212",
+    "trde_prica": "15053438"
+   },
+   {
+    "cur_prc": "501004",
+    "trde_qty": "232421",
+    "dt": "20261215",
+    "open_pric": "510512",
+    "high_pric": "510540",
+    "low_pric": "489999",
+    "trde_prica": "17036864"
+   },
+   {
+    "cur_prc": "513124",
+    "trde_qty": "185555",
+    "dt": "20261214",
+    "open_pric": "516316",
+    "high_pric": "519272",
+    "low_pric": "511562",
+    "trde_prica": "12778449"
+   },
+   {
+    "cur_prc": "506432",
+    "trde_qty": "213598",
+    "dt": "20261211",
+    "open_pric": "513976",
+    "high_pric": "519266",
+    "low_pric": "506408",
+    "trde_prica": "15232939"
+   }
+  ],
+  "return_code": 0,
+  "return_msg": "정상적으로 처리되었습니다"
+ }
+}

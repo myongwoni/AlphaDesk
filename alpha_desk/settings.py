@@ -11,6 +11,10 @@ from alpha_desk.models import Setting
 # 키와 초기값. 나머지 키는 쓰는 마일스톤에서 더한다.
 DEFAULTS: dict[str, Any] = {
     "retention.collect_run_days": None,
+    "backfill.years": 5,
+    # 데이터 종류별 어댑터 순서. `{시장}_INDEX`가 있으면 그 시장의 지수는 이 순서를 쓴다
+    "route.daily_bars": {"KR": ["kiwoom"], "US": ["kiwoom", "yahoo"], "US_INDEX": ["yahoo"]},
+    "route.investor_flows": {"KR": ["kiwoom"]},
 }
 
 

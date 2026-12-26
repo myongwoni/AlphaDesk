@@ -19,11 +19,27 @@ class SymbolKind(StrEnum):
     INDEX = "index"
 
 
+class DataKind(StrEnum):
+    """연결 설정(`route.{값}`)이 있는 데이터 종류."""
+
+    DAILY_BARS = "daily_bars"
+    INVESTOR_FLOWS = "investor_flows"
+
+
 class RunStatus(StrEnum):
     RUNNING = "running"
     SUCCESS = "success"
     FAILED = "failed"
     SKIPPED = "skipped"
+
+
+class LoadStatus(StrEnum):
+    """관심종목의 일봉 적재 상태."""
+
+    DONE = "done"
+    LOADING = "loading"
+    FAILED = "failed"
+    WAITING = "waiting"
 
 
 class ErrorKind(StrEnum):

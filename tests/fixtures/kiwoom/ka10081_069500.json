@@ -1,0 +1,161 @@
+{
+ "api_id": "ka10081",
+ "path": "/api/dostk/chart",
+ "request_body": {
+  "stk_cd": "069500",
+  "base_dt": "20261226",
+  "upd_stkpc_tp": "1"
+ },
+ "http_status": 200,
+ "response_headers": {
+  "cont-yn": "Y",
+  "next-key": "A0695002024070800009622"
+ },
+ "response_body": {
+  "stk_cd": "069500",
+  "stk_dt_pole_chart_qry": [
+   {
+    "cur_prc": "81495",
+    "trde_qty": "19261003",
+    "trde_prica": "1572554",
+    "dt": "20261224",
+    "open_pric": "82100",
+    "high_pric": "82265",
+    "low_pric": "81160",
+    "pred_pre": "+710",
+    "pred_pre_sig": "2",
+    "trde_tern_rt": "+7.37",
+    "upd_stkpc_tp": "",
+    "upd_rt": ""
+   },
+   {
+    "cur_prc": "80785",
+    "trde_qty": "19821412",
+    "trde_prica": "1608679",
+    "dt": "20261223",
+    "open_pric": "80720",
+    "high_pric": "82630",
+    "low_pric": "80325",
+    "pred_pre": "+625",
+    "pred_pre_sig": "2",
+    "trde_tern_rt": "+7.60",
+    "upd_stkpc_tp": "",
+    "upd_rt": ""
+   },
+   {
+    "cur_prc": "80160",
+    "trde_qty": "15979596",
+    "trde_prica": "1289328",
+    "dt": "20261222",
+    "open_pric": "81950",
+    "high_pric": "82475",
+    "low_pric": "79885",
+    "pred_pre": "-2250",
+    "pred_pre_sig": "5",
+    "trde_tern_rt": "+6.12",
+    "upd_stkpc_tp": "",
+    "upd_rt": ""
+   },
+   {
+    "cur_prc": "82410",
+    "trde_qty": "18720882",
+    "trde_prica": "1529195",
+    "dt": "20261221",
+    "open_pric": "81245",
+    "high_pric": "82845",
+    "low_pric": "80175",
+    "pred_pre": "+2335",
+    "pred_pre_sig": "2",
+    "trde_tern_rt": "+7.18",
+    "upd_stkpc_tp": "",
+    "upd_rt": ""
+   },
+   {
+    "cur_prc": "80075",
+    "trde_qty": "18134196",
+    "trde_prica": "1458569",
+    "dt": "20261218",
+    "open_pric": "80210",
+    "high_pric": "81695",
+    "low_pric": "79565",
+    "pred_pre": "-145",
+    "pred_pre_sig": "5",
+    "trde_tern_rt": "+6.92",
+    "upd_stkpc_tp": "",
+    "upd_rt": ""
+   },
+   {
+    "cur_prc": "80220",
+    "trde_qty": "14815937",
+    "trde_prica": "1184316",
+    "dt": "20261217",
+    "open_pric": "80825",
+    "high_pric": "80925",
+    "low_pric": "79375",
+    "pred_pre": "+1920",
+    "pred_pre_sig": "2",
+    "trde_tern_rt": "+5.80",
+    "upd_stkpc_tp": "",
+    "upd_rt": ""
+   },
+   {
+    "cur_prc": "78300",
+    "trde_qty": "18004699",
+    "trde_prica": "1393141",
+    "dt": "20261216",
+    "open_pric": "75980",
+    "high_pric": "79000",
+    "low_pric": "75250",
+    "pred_pre": "+790",
+    "pred_pre_sig": "2",
+    "trde_tern_rt": "+7.01",
+    "upd_stkpc_tp": "",
+    "upd_rt": ""
+   },
+   {
+    "cur_prc": "77510",
+    "trde_qty": "21506682",
+    "trde_prica": "1661354",
+    "dt": "20261215",
+    "open_pric": "79395",
+    "high_pric": "79395",
+    "low_pric": "75985",
+    "pred_pre": "-2145",
+    "pred_pre_sig": "5",
+    "trde_tern_rt": "+8.45",
+    "upd_stkpc_tp": "",
+    "upd_rt": ""
+   },
+   {
+    "cur_prc": "79655",
+    "trde_qty": "18104226",
+    "trde_prica": "1448636",
+    "dt": "20261214",
+    "open_pric": "80235",
+    "high_pric": "80835",
+    "low_pric": "79375",
+    "pred_pre": "+770",
+    "pred_pre_sig": "2",
+    "trde_tern_rt": "+7.12",
+    "upd_stkpc_tp": "",
+    "upd_rt": ""
+   },
+   {
+    "cur_prc": "78885",
+    "trde_qty": "17032832",
+    "trde_prica": "1353529",
+    "dt": "20261211",
+    "open_pric": "79995",
+    "high_pric": "80705",
+    "low_pric": "78625",
+    "pred_pre": "-4810",
+    "pred_pre_sig": "5",
+    "trde_tern_rt": "+6.70",
+    "upd_stkpc_tp": "",
+    "upd_rt": ""
+   }
+  ],
+  "return_code": 0,
+  "return_msg": "정상적으로 처리되었습니다"
+ }
+}
