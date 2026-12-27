@@ -14,6 +14,7 @@ from alpha_desk.collectors import (
     JobResult,
     ensure_identifier,
     fetch_first,
+    format_changes_from,
     merge_results,
     watch_stock_ids,
 )
@@ -111,6 +112,7 @@ def _collect_symbol(
             adapters=tuple(used),
             error_kind=exc.kind,
             raw_response=exc.raw_response if isinstance(exc, FormatChangedError) else None,
+            format_changes=format_changes_from(exc),
         )
     # 두 설정을 모두 적용한다. 받을 서식에 들었어도 제외 규칙에 걸리면 저장하지 않는다
     forms, rules = include.get(adapter.name), exclude.get(adapter.name, [])
@@ -122,6 +124,7 @@ def _collect_symbol(
         adapters=tuple(used),
         error_kind=None if skipped is None else skipped.kind,
         raw_response=None if skipped is None else skipped.raw_response,
+        format_changes=format_changes_from(skipped),
     )
 
 

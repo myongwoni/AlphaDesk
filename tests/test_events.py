@@ -8,7 +8,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from alpha_desk import models, routing, settings
-from alpha_desk.collectors import JobContext, JobResult, events
+from alpha_desk.collectors import FormatChange, JobContext, JobResult, events
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
 from alpha_desk.domain import (
@@ -690,6 +690,7 @@ def test_collect_partial_failure_continues_and_leaves_failed_adapter_alone(
         adapters=("bls", "bea", "fred"),
         error_kind=ErrorKind.FORMAT_CHANGED,
         raw_response="<html>",
+        format_changes=(FormatChange("bls", "화면이 바뀜"),),  # 일시 장애는 싣지 않는다
     )
     assert _states(session, "bls") == {"cpi:2027-01-13": ON, "cpi:2027-02-10": ON}
     assert _states(session, "fred") == {"retail:2027-01-15": ON}

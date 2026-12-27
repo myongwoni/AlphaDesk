@@ -47,6 +47,10 @@ DEFAULTS: dict[str, Any] = {
         "KR": ["USD_KRW", "KR_BOND_3Y", "GOLD", "WTI"],
         "US": ["US_BOND_10Y", "DXY", "VIX", "WTI", "GOLD"],
     },
+    # 급등락 알림 기준(%), 이보다 오래된 공시는 알리지 않는 시간, 표에 방향 이모지를 붙일지
+    "alert.move_pct": 5,
+    "alert.disclosure_max_age_hours": 72,
+    "alert.table_emoji": True,
     # 거시지표 화면에 보여 줄 다가오는 기간과 지난 기간, 브리핑에 실을 기간(일)
     "event.upcoming_days": 60,
     "event.past_days": 30,

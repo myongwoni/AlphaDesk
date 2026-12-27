@@ -32,6 +32,14 @@ class JobContext:
 
 
 @dataclass(frozen=True)
+class FormatChange:
+    """형식 변경 한 건. 형식 변경 알림의 재료다."""
+
+    adapter: str  # 어댑터 이름
+    cause: str  # 어댑터가 비밀값을 가려 만든 원인 문구(`AdapterError.cause`)
+
+
+@dataclass(frozen=True)
 class JobResult:
     row_count: int = 0
     failed_targets: tuple[str, ...] = ()
@@ -40,6 +48,10 @@ class JobResult:
     # 형식 변경은 다른 어댑터가 대신 받아 실패 대상이 없어도 남긴다(어댑터 명세 5절)
     error_kind: ErrorKind | None = None
     raw_response: str | None = None  # 형식 변경 오류의 원본 응답
+    # 형식 변경을 낸 어댑터와 원인. `raw_response`를 싣는 곳에서 함께 싣는다.
+    # 원본 응답은 합칠 때 하나만 남지만 이것은 모두 남는다
+    format_changes: tuple[FormatChange, ...] = ()
+    notes: tuple[str, ...] = ()  # 수집 이력의 `error_message`에 덧붙일 문구(알림 실패 등)
 
 
 # 오류 종류가 여럿일 때 수집 이력에 남길 순서
@@ -59,21 +71,32 @@ def years_before(day: dt.date, years: int) -> dt.date:
         return day.replace(year=day.year - years, day=28)
 
 
+def format_changes_from(error: AdapterError | None) -> tuple[FormatChange, ...]:
+    """오류가 형식 변경이면 `JobResult.format_changes`에 실을 값을, 아니면 빈 값을 돌려준다."""
+    if isinstance(error, FormatChangedError):
+        return (FormatChange(error.adapter, error.cause),)
+    return ()
+
+
 def merge_results(*results: JobResult) -> JobResult:
     """한 작업이 차례로 실행한 단계들의 결과를 하나로 합친다.
 
     오류 종류와 원본 응답은 `ERROR_KIND_ORDER`에서 앞선 것을 쓰고, 같으면 먼저 나온 것을 쓴다.
-    같은 대상이 여러 단계에서 실패하면 한 번만 남긴다.
+    같은 대상이 여러 단계에서 실패하면 한 번만 남긴다. 형식 변경과 덧붙일 문구는 나온 순서대로
+    모두 이어 붙이고 같은 것은 한 번만 남긴다.
     """
     failed = [result for result in results if result.error_kind in ERROR_KIND_ORDER]
     failed.sort(key=lambda result: ERROR_KIND_ORDER.index(result.error_kind))  # 안정 정렬
     targets = (target for result in results for target in result.failed_targets)
+    changes = (change for result in results for change in result.format_changes)
     return JobResult(
         row_count=sum(result.row_count for result in results),
         failed_targets=tuple(dict.fromkeys(targets)),
         adapters=tuple(dict.fromkeys(name for result in results for name in result.adapters)),
         error_kind=failed[0].error_kind if failed else None,
         raw_response=next((r.raw_response for r in failed if r.raw_response is not None), None),
+        format_changes=tuple(dict.fromkeys(changes)),
+        notes=tuple(dict.fromkeys(note for result in results for note in result.notes)),
     )
 
 

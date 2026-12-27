@@ -77,6 +77,16 @@ def test_m4_values_match_spec() -> None:
     assert [str(value) for value in domain.MacroDisplay] == ["value", "yoy"]
 
 
+def test_alert_kind_matches_spec() -> None:
+    # 발송 기록에 문자열로 저장하는 값이다(DB 명세 3.6절)
+    assert [str(value) for value in domain.AlertKind] == [
+        "disclosure",
+        "move",
+        "briefing",
+        "format_changed",
+    ]
+
+
 @pytest.mark.parametrize("name", SPEC_ERRORS)
 def test_error_carries_four_items(name: str) -> None:
     error = getattr(domain, name)("kiwoom", "daily_bars", "시간 초과", '{"rc": 1}')

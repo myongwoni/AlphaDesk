@@ -9,7 +9,13 @@ from sqlalchemy.orm import Session
 
 from alpha_desk import routing, settings
 from alpha_desk.adapters.kiwoom import US_EXCHANGES, KiwoomAdapter
-from alpha_desk.collectors import JobContext, JobResult, merge_results, years_before
+from alpha_desk.collectors import (
+    JobContext,
+    JobResult,
+    format_changes_from,
+    merge_results,
+    years_before,
+)
 from alpha_desk.domain import (
     AdapterError,
     AuthError,
@@ -82,6 +88,7 @@ def _collect_symbol(
             adapters=tuple(used),
             error_kind=exc.kind,
             raw_response=exc.raw_response if isinstance(exc, FormatChangedError) else None,
+            format_changes=format_changes_from(exc),
         )
     if row_count is None:
         session.rollback()
@@ -95,6 +102,7 @@ def _collect_symbol(
         adapters=tuple(used),
         error_kind=None if skipped is None else skipped.kind,
         raw_response=None if skipped is None else skipped.raw_response,
+        format_changes=format_changes_from(skipped),
     )
 
 

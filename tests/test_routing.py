@@ -115,7 +115,19 @@ def test_adapter_factories_include_all_adapters(config: Config) -> None:
         "goldapi",
         "bls",
         "bea",
+        "telegram",
+        "discord",
     ]
+
+
+def test_notifier_adapters_are_registered_but_unset_without_keys(config: Config) -> None:
+    # 수집 상태 화면의 어댑터 점검에 함께 나온다. 값이 없으면 알림을 보낼 채널이 아니다
+    routing.register_adapters(config)
+    for name in routing.NOTIFIER_NAMES:
+        adapter = routing.get(name)
+        assert adapter is not None and hasattr(adapter, "send")
+        assert not adapter.available()
+    assert routing.notifiers() == []
 
 
 def test_macro_and_event_adapters_are_found_by_name(config: Config) -> None:
@@ -130,3 +142,20 @@ def test_macro_and_event_adapters_are_found_by_name(config: Config) -> None:
         assert hasattr(adapter, "events")
     available = {adapter.name for adapter in routing.adapters() if adapter.available()}
     assert available == {"yahoo", "bea"}  # 키가 필요 없는 둘뿐이다
+
+
+def test_notifiers_returns_available_channels_in_fixed_order(
+    monkeypatch: pytest.MonkeyPatch, config: Config
+) -> None:
+    fakes = [FakeAdapter("discord"), FakeAdapter("kiwoom"), FakeAdapter("telegram")]
+    _register(monkeypatch, config, *fakes)
+    assert [adapter.name for adapter in routing.notifiers()] == ["telegram", "discord"]
+    _register(monkeypatch, config, FakeAdapter("telegram", available=False), FakeAdapter("discord"))
+    assert [adapter.name for adapter in routing.notifiers()] == ["discord"]
+
+
+def test_notifiers_is_empty_when_channels_are_not_registered(
+    monkeypatch: pytest.MonkeyPatch, config: Config
+) -> None:
+    _register(monkeypatch, config, FakeAdapter("kiwoom"), FakeAdapter("yahoo"))
+    assert routing.notifiers() == []

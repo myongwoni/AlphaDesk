@@ -7,7 +7,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from alpha_desk import models, routing, settings
-from alpha_desk.collectors import JobContext, JobResult, financials
+from alpha_desk.collectors import FormatChange, JobContext, JobResult, financials
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
 from alpha_desk.domain import (
@@ -452,6 +452,35 @@ def test_collect_format_changed_keeps_raw_response(
         '{"cik": 320193}',
     )
     assert result.failed_targets == ("US:AAPL",)
+    assert result.format_changes == (FormatChange("edgar", "facts 없음"),)
+
+
+def test_collect_switch_on_format_changed_keeps_the_trace(
+    monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
+) -> None:
+    edgar = FakeFinancialSource("edgar", {})
+    edgar.errors["0000320193"] = FormatChangedError(
+        "edgar", "financials", "facts 없음", raw_response="원본"
+    )
+    other = FakeFinancialSource(
+        "other", {"0000320193": [_item(2026, FiscalPeriod.Q1, 1, currency="USD")]}
+    )
+    _register(monkeypatch, config, edgar, other)
+    symbol_id = _add_symbol(session, "AAPL", Market.US, sec_cik="0000320193")
+    settings.put(session, "route.financials", {"US": ["edgar", "other"]})
+    session.commit()
+
+    result = financials.collect(context, NOW)
+
+    # 뒤 어댑터가 성공해 실패 대상은 없지만 형식 변경은 남는다
+    assert result == JobResult(
+        row_count=1,
+        adapters=("edgar", "other"),
+        error_kind=ErrorKind.FORMAT_CHANGED,
+        raw_response="원본",
+        format_changes=(FormatChange("edgar", "facts 없음"),),
+    )
+    assert len(_stored(session, symbol_id)) == 1
 
 
 def test_collect_skips_market_without_available_adapter(

@@ -6,7 +6,13 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from alpha_desk import domain, models, routing, settings
-from alpha_desk.collectors import JobContext, JobResult, disclosures, ensure_identifier
+from alpha_desk.collectors import (
+    FormatChange,
+    JobContext,
+    JobResult,
+    disclosures,
+    ensure_identifier,
+)
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
 from alpha_desk.domain import (
@@ -542,6 +548,33 @@ def test_collect_format_changed_keeps_raw_response(
         '{"list": [{}]}',
     )
     assert result.failed_targets == ("KR:005930",)
+    assert result.format_changes == (FormatChange("dart", "rcept_no 없음"),)
+
+
+def test_collect_switch_on_format_changed_keeps_the_trace(
+    monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
+) -> None:
+    dart = FakeDisclosureSource("dart", {})
+    dart.errors["00126380"] = FormatChangedError(
+        "dart", "disclosures", "rcept_no 없음", raw_response="원본"
+    )
+    other = FakeDisclosureSource("other", {"00126380": [_kr("1", dt.date(2026, 12, 10))]})
+    _register(monkeypatch, config, dart, other)
+    symbol_id = _add_symbol(session, "005930", dart_corp_code="00126380")
+    settings.put(session, "route.disclosures", {"KR": ["dart", "other"]})
+    session.commit()
+
+    result = disclosures.collect(context, Market.KR, NOW)
+
+    # 뒤 어댑터가 성공해 실패 대상은 없지만 형식 변경은 남는다
+    assert result == JobResult(
+        row_count=1,
+        adapters=("dart", "other"),
+        error_kind=ErrorKind.FORMAT_CHANGED,
+        raw_response="원본",
+        format_changes=(FormatChange("dart", "rcept_no 없음"),),
+    )
+    assert len(_stored(session, symbol_id)) == 1
 
 
 def test_collect_targets_active_watch_stocks_of_the_market(

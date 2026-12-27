@@ -1,0 +1,19 @@
+{
+  "ok": true,
+  "result": {
+    "message_id": 101,
+    "from": {
+      "id": 100000001,
+      "is_bot": true,
+      "first_name": "alpha-desk test",
+      "username": "alpha_desk_test_bot"
+    },
+    "chat": {
+      "id": 200000002,
+      "first_name": "Tester",
+      "type": "private"
+    },
+    "date": 1798300000,
+    "text": "sample"
+  }
+}

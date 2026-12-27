@@ -1,0 +1,25 @@
+{
+  "id": "200000000000000001",
+  "type": 0,
+  "content": "**test**",
+  "channel_id": "300000000000000001",
+  "author": {
+    "id": "100000000000000001",
+    "username": "sample-webhook",
+    "avatar": null,
+    "discriminator": "0000",
+    "bot": true
+  },
+  "attachments": [],
+  "embeds": [],
+  "mentions": [],
+  "mention_roles": [],
+  "mention_everyone": false,
+  "pinned": false,
+  "tts": false,
+  "timestamp": "2026-12-27T00:00:00.000000+00:00",
+  "edited_timestamp": null,
+  "flags": 4,
+  "components": [],
+  "webhook_id": "100000000000000001"
+}
