@@ -5,6 +5,7 @@ import logging
 import re
 import uuid
 from collections.abc import Collection
+from dataclasses import dataclass
 from typing import Annotated, Any, cast
 from urllib.parse import urlencode
 
@@ -13,11 +14,14 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from alpha_desk import queries, routing
+from alpha_desk import alerts, queries, routing
+from alpha_desk.adapters.discord import webhook_token
 from alpha_desk.collectors import IDENTIFIER_COLUMNS
 from alpha_desk.collectors.events import HORIZON_DAYS, MANUAL_SOURCE, disable_overlapped
+from alpha_desk.config import Config
 from alpha_desk.domain import (
     AdapterError,
+    AlertKind,
     Company,
     DataKind,
     EventCategory,
@@ -83,6 +87,32 @@ IMPORTANCE_LABELS = {Importance.HIGH: "핵심 ★", Importance.NORMAL: "일반"}
 EVENT_TITLE_MAX_LENGTH = 100
 EVENT_NOTE_MAX_LENGTH = 200
 EVENT_DATE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# 알림 채널: (어댑터 이름, 화면 이름, 필요한 설정 항목). 항목 이름을 대문자로 쓰면 환경변수 이름이다
+ALERT_CHANNELS = (
+    ("telegram", "텔레그램", ("telegram_bot_token", "telegram_chat_id")),
+    ("discord", "디스코드", ("discord_webhook_url",)),
+)
+ALERT_KIND_LABELS = {
+    AlertKind.DISCLOSURE: "공시",
+    AlertKind.MOVE: "급등락",
+    AlertKind.FORMAT_CHANGED: "형식 변경",
+    AlertKind.BRIEFING: "브리핑",
+}
+TRIAL_CAUSE_MAX_LENGTH = 100  # 시험 발송 결과에 적는 실패 원인의 길이
+
+
+@dataclass(frozen=True)
+class ChannelState:
+    """알림 채널 하나의 설정 상태. 환경변수의 값은 담지 않는다."""
+
+    name: str  # 어댑터 이름
+    label: str
+    variables: list[tuple[str, bool]]  # (환경변수 이름, 있는지)
+    problems: list[str]  # 미설정인 이유. 비어 있으면 설정된 것이다
+
+    @property
+    def ready(self) -> bool:
+        return not self.problems
 
 
 def check_origin(request: Request) -> None:
@@ -614,6 +644,18 @@ def toggle_event(
     return _events_redirect(notice, period, _today(now), [event.date])
 
 
+def _split_run_message(message: str | None) -> tuple[str, list[str]]:
+    """수집 이력의 문구를 (작업의 원인, 덧붙인 알림 실패들)로 나눈다.
+
+    작업 실행 틀은 원인 다음 줄부터 알림 실패 문구를 덧붙인다. 성공한 실행에는 덧붙임만 있다.
+    알림 실패는 화면이 배지로 적으므로 머리말을 뗀다.
+    """
+    lines = (message or "").split("\n")
+    prefix = alerts.FAILURE_PREFIX
+    cause = "\n".join(line for line in lines if not line.startswith(prefix))
+    return cause, [line.removeprefix(prefix) for line in lines if line.startswith(prefix)]
+
+
 @router.get("/collect")
 def collect(
     request: Request,
@@ -625,6 +667,7 @@ def collect(
     scheduler = request.app.state.scheduler
     # 이력을 한 작업으로 좁힌다. 없는 이름은 전체로 본다
     selected_job = job if job in scheduler.jobs else ""
+    runs = queries.recent_runs(session, failed_only=bool(failed), job=selected_job or None)
     context = {
         "active": "admin",
         "tab": "collect",
@@ -632,7 +675,8 @@ def collect(
         "job_labels": {name: job.label for name, job in scheduler.jobs.items()},
         "running": scheduler.running_jobs(),
         "last_runs": queries.last_runs(session, scheduler.jobs),
-        "runs": queries.recent_runs(session, failed_only=bool(failed), job=selected_job or None),
+        "runs": runs,
+        "run_messages": {run.id: _split_run_message(run.error_message) for run in runs},
         "failed_only": bool(failed),
         "selected_job": selected_job,
         "badges": STATUS_BADGES,
@@ -667,3 +711,60 @@ def check_adapter(name: str) -> RedirectResponse:
     except AdapterError as exc:
         return _redirect("/admin/collect", f"점검 실패: {name} · {exc.kind} · {exc.cause}")
     return _redirect("/admin/collect", f"점검 성공: {name}")
+
+
+# --- 알림 ---
+
+
+def _channel_states(config: Config) -> list[ChannelState]:
+    """채널별 설정 상태. 어댑터 등록 여부가 아니라 환경변수로 본다(어댑터와 같은 기준이다)."""
+    states = []
+    for name, label, fields in ALERT_CHANNELS:
+        variables = [(field.upper(), bool(getattr(config, field))) for field in fields]
+        problems = [f"{variable} 없음" for variable, is_set in variables if not is_set]
+        url = config.discord_webhook_url
+        # 주소 모양이 틀리면 어댑터가 미설정으로 본다. 주소는 적지 않는다
+        if name == "discord" and url and webhook_token(url) is None:
+            problems.append("DISCORD_WEBHOOK_URL이 웹훅 주소 모양이 아님")
+        states.append(ChannelState(name, label, variables, problems))
+    return states
+
+
+def _trial_notice(results: list[alerts.TrialResult]) -> str:
+    """시험 발송의 결과 한 줄. 원인 문구는 길이를 제한한다."""
+    if not results:
+        return "설정된 채널이 없어 시험 발송을 보내지 않았습니다"
+    parts = []
+    for result in results:
+        if result.ok:
+            parts.append(f"{result.channel} 성공")
+            continue
+        cause = " ".join((result.cause or "원인 없음").split())
+        if len(cause) > TRIAL_CAUSE_MAX_LENGTH:
+            cause = cause[:TRIAL_CAUSE_MAX_LENGTH] + "…"
+        parts.append(f"{result.channel} 실패({result.error_kind}: {cause})")
+    return f"시험 발송: {' · '.join(parts)}"
+
+
+@router.get("/alerts")
+def alerts_page(request: Request, session: SessionDep, notice: str | None = None) -> HTMLResponse:
+    channels = _channel_states(request.app.state.config)
+    context = {
+        "active": "admin",
+        "tab": "alerts",
+        "channels": channels,
+        "any_ready": any(channel.ready for channel in channels),
+        "logs": queries.recent_alerts(session),
+        "log_limit": queries.ALERT_LOG_LIMIT,
+        "kinds": ALERT_KIND_LABELS,
+        "notice": notice,
+    }
+    return render(request, session, "admin/alerts.html", context)
+
+
+@router.post("/alerts/trial", dependencies=[OriginCheck])
+def send_trial_alert(
+    session: SessionDep, now: Annotated[dt.datetime, Depends(current_time)]
+) -> RedirectResponse:
+    """설정된 모든 채널에 시험 메시지를 그 자리에서 보낸다. 발송 기록은 남기지 않는다."""
+    return _redirect("/admin/alerts", _trial_notice(alerts.send_trial(session, now)))

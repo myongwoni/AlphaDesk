@@ -8,6 +8,7 @@
     <a href="/admin/watchlist"{% if tab == "watchlist" %} class="active"{% endif %}>관심종목</a>
     <a href="/admin/events"{% if tab == "events" %} class="active"{% endif %}>이벤트</a>
     <a href="/admin/collect"{% if tab == "collect" %} class="active"{% endif %}>수집 상태</a>
+    <a href="/admin/alerts"{% if tab == "alerts" %} class="active"{% endif %}>알림</a>
   </nav>
   {% if notice %}<span class="asof">{{ notice }}</span>{% endif %}
 </div>
@@ -100,10 +101,16 @@
           </tr>
           {# 성공인데 형식 변경이 남은 행: 앞 어댑터가 형식 변경 오류를 냈고 뒤 어댑터가 대신 받았다 #}
           {% set replaced = run.status == "success" and run.error_kind == "format_changed" %}
-          {% if replaced or (run.status == "failed" and (run.error_kind or run.error_message)) %}
+          {% set failed = run.status == "failed" %}
+          {# 이력의 문구를 작업의 원인과 덧붙인 알림 실패로 나눈 것. 성공한 실행에도 알림 실패가 남는다 #}
+          {% set cause, alert_failures = run_messages[run.id] %}
+          {% if replaced or cause or alert_failures or (failed and run.error_kind) %}
           <tr><td colspan="6" class="wrap">
-            {% if replaced %}<p class="note"><span class="badge warn">형식 변경(다른 어댑터가 대신 수집)</span> {{ run.error_message or "" }}</p>
-            {% else %}<p class="error-box">{% if run.error_kind %}<b>{{ run.error_kind }}</b> · {% endif %}{{ run.error_message or "" }}</p>{% endif %}
+            {% if replaced %}<p class="note lines"><span class="badge warn">형식 변경(다른 어댑터가 대신 수집)</span> {{ cause }}</p>
+            {% elif failed and (run.error_kind or cause) %}<p class="error-box">{% if run.error_kind %}<b>{{ run.error_kind }}</b> · {% endif %}{{ cause }}</p>
+            {% elif cause %}<p class="note lines">{{ cause }}</p>{% endif %}
+            {% for failure in alert_failures %}<p class="note"><span class="badge warn">알림 실패</span> {{ failure }}</p>
+            {% endfor %}
             {% if run.error_kind == "format_changed" and run.raw_response %}
             <details><summary>원본 응답</summary><pre style="white-space: pre-wrap; overflow-wrap: anywhere">{{ run.raw_response }}</pre></details>
             {% endif %}

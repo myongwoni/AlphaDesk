@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from alpha_desk import queries, routing, settings
+from alpha_desk.alerts import big_moves
 from alpha_desk.domain import EventCategory, Importance, Market, Region, SymbolKind
 from alpha_desk.scheduler import KST
 from alpha_desk.web import current_time, get_session, price_precision, render
@@ -65,12 +66,16 @@ def dashboard(
     index_dates = [quote.date for quote in indices if quote.date]
     watch_dates = [quote.date for quote in quotes if quote.date]
     kiwoom = routing.get("kiwoom")
+    move_pct = settings.get(session, "alert.move_pct")
     context = {
         "active": "dashboard",
         "market": selected,
         "markets": MARKET_LABELS,
         "indices": indices,
         "quotes": quotes,
+        # 급등락 알림 기준을 넘어 줄을 강조할 종목. 알림과 같은 판정이라
+        # 최신 일봉이 그 시장의 기준일보다 앞선 종목은 강조하지 않는다
+        "big_moves": {quote.symbol.id for quote in big_moves(quotes, indices, move_pct)[1]},
         # 공시를 수집하는 종목(주식)만 싣는다. 없는 종목은 화면에 `-`로 적는다
         "new_disclosures": {
             quote.symbol.id: new_disclosures.get(quote.symbol.id, 0)

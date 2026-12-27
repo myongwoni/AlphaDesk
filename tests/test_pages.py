@@ -1,11 +1,12 @@
 import datetime as dt
 import re
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from alpha_desk import queries, web
+from alpha_desk import queries, settings, web
 from alpha_desk.config import Config
 from alpha_desk.domain import Account, FiscalPeriod, Market, SymbolKind
 from alpha_desk.models import Disclosure, Financial, InvestorFlowDaily, PriceDaily, Symbol
@@ -13,6 +14,7 @@ from alpha_desk.web.app import create_app
 
 DAY = dt.date(2026, 12, 24)  # 목요일
 EOK = 100_000_000
+STATIC = Path(web.__file__).parent / "static"
 
 
 def _add_symbol(
@@ -80,7 +82,7 @@ def _add_flow(app: FastAPI, code: str, date: dt.date, foreign: int, institution:
 
 def _cells(page: str, name: str) -> list[str]:
     """관심종목 표에서 그 종목 줄의 숫자 칸 글자를 순서대로 돌려준다."""
-    row = re.search(rf"<tr>\s*<td[^>]*><a[^>]*>{name}</a>.*?</tr>", page, re.DOTALL)
+    row = re.search(rf"<tr[^>]*>\s*<td[^>]*><a[^>]*>{name}</a>.*?</tr>", page, re.DOTALL)
     assert row is not None, f"{name} 줄이 없습니다"
     return re.findall(r'<td class="num[^>]*>([^<]*)</td>', row.group(0))
 
@@ -212,6 +214,81 @@ def test_dashboard_table_sorts_by_change_desc(app: FastAPI, client: TestClient) 
     order = [page.index(f">{name}</a>") for name in ["상승", "보합", "하락", "값없음"]]
     assert order == sorted(order)
     assert _cells(page, "보합")[1] == "0.00%"
+
+
+def _row_tag(page: str, name: str) -> str:
+    """관심종목 표에서 그 종목 줄의 `<tr>` 태그."""
+    row = re.search(rf"(<tr[^>]*>)\s*<td[^>]*><a[^>]*>{name}</a>", page)
+    assert row is not None, f"{name} 줄이 없습니다"
+    return row.group(1)
+
+
+def test_dashboard_highlights_rows_at_or_over_move_threshold(
+    app: FastAPI, client: TestClient
+) -> None:
+    for code, name, closes in [
+        ("000010", "딱기준", [100, 105]),  # +5.00%
+        ("000020", "기준아래", [10_000, 10_499]),  # +4.99%
+        ("000030", "반올림기준", [100_000, 104_996]),  # +4.996%는 +5.00%로 적는다
+        ("000040", "급락", [100, 95]),  # -5.00%
+        ("000050", "하락아래", [10_000, 9_501]),  # -4.99%
+        ("000060", "값없음", [100]),
+    ]:
+        _add_symbol(app, Market.KR, code, name)
+        _add_bars(app, code, [(close, 10) for close in closes])
+    page = client.get("/").text
+    for name in ["딱기준", "반올림기준", "급락"]:
+        assert _row_tag(page, name) == '<tr class="hl">', name
+    for name in ["기준아래", "하락아래", "값없음"]:
+        assert _row_tag(page, name) == "<tr>", name
+    # 색만으로 구분하지 않게 등락률을 굵게 적고, 상승·하락 색은 그대로 둔다
+    assert re.search(r'<td class="num up big" data-sort="[^"]*">\+5\.00%</td>', page)
+    assert re.search(r'<td class="num down big" data-sort="[^"]*">-5\.00%</td>', page)
+    assert re.search(r'<td class="num up" data-sort="[^"]*">\+4\.99%</td>', page)
+    assert page.count(" big") == 3
+    assert _cells(page, "값없음")[1] == "-"
+
+
+def test_dashboard_highlight_follows_move_setting(app: FastAPI, client: TestClient) -> None:
+    _add_symbol(app, Market.KR, "000010", "삼퍼센트")
+    _add_bars(app, "000010", [(100, 10), (103, 10)])
+    assert _row_tag(client.get("/").text, "삼퍼센트") == "<tr>"
+    with app.state.session_factory() as session:
+        settings.put(session, "alert.move_pct", 3)
+        session.commit()
+    assert _row_tag(client.get("/").text, "삼퍼센트") == '<tr class="hl">'
+
+
+def test_dashboard_does_not_highlight_rows_behind_base_date(
+    app: FastAPI, client: TestClient
+) -> None:
+    """알림과 같은 기준일 규칙이다. 최신 일봉이 그 시장의 기준일보다 앞선 종목은 강조하지 않는다."""
+    _add_symbol(app, Market.KR, "000010", "지난날짜")
+    _add_bars(app, "000010", [(100, 10), (110, 10)])
+    assert _row_tag(client.get("/").text, "지난날짜") == '<tr class="hl">'
+    # 지수의 일봉이 하루 더 들어와 기준일이 넘어간다
+    with app.state.session_factory() as session:
+        kospi = session.scalars(select(Symbol.id).where(Symbol.code == "KOSPI")).one()
+        next_day = DAY + dt.timedelta(days=1)
+        session.add(
+            PriceDaily(symbol_id=kospi, date=next_day, open=1, high=1, low=1, close=1, volume=1)
+        )
+        session.commit()
+    page = client.get("/").text
+    assert _row_tag(page, "지난날짜") == "<tr>"
+    assert " big" not in page
+    assert _cells(page, "지난날짜")[1] == "+10.00%"  # 값은 그대로 적는다
+
+
+def test_highlight_color_is_defined_for_both_themes() -> None:
+    css = (STATIC / "app.css").read_text(encoding="utf-8")
+    for theme in ["dark", "light"]:
+        block = re.search(rf':root\[data-theme="{theme}"\] \{{(.*?)\}}', css, re.DOTALL)
+        assert block is not None and "--row-hl:" in block.group(1), theme
+    # 강조하는 줄이 그 변수를 쓰는지만 본다(규칙의 글자까지 견주지 않는다)
+    assert re.search(r"tr\.hl\b[^{]*\{[^}]*var\(--row-hl\)", css)
+    assert re.search(r"tr\.hl:hover[^{]*\{[^}]*var\(--row-hl\)", css)
+    assert re.search(r"tr\.hl td\.big[^{]*\{[^}]*font-weight", css)
 
 
 def test_dashboard_us_shows_dollar_price_without_flows(app: FastAPI, client: TestClient) -> None:
