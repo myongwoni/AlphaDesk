@@ -2,7 +2,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from alpha_desk import settings
-from alpha_desk.models import Setting, Symbol, SymbolCode
+from alpha_desk.models import MacroSeries, Setting, Symbol, SymbolCode
 from alpha_desk.seed import seed
 
 
@@ -16,7 +16,7 @@ def _counts(session: Session) -> tuple[int | None, int | None]:
 def test_seed_inserts_indexes_and_settings(session: Session) -> None:
     seed(session)
     session.commit()
-    assert _counts(session) == (5, 9)
+    assert _counts(session) == (5, 15)
     spx = session.scalars(select(Symbol).where(Symbol.code == "SPX")).one()
     assert (spx.market, spx.name, spx.kind, spx.currency) == ("US", "S&P 500", "index", "USD")
     assert (spx.is_watch, spx.is_active) == (False, True)
@@ -27,7 +27,7 @@ def test_seed_twice_keeps_count(session: Session) -> None:
     session.commit()
     seed(session)
     session.commit()
-    assert _counts(session) == (5, 9)
+    assert _counts(session) == (5, 15)
 
 
 def test_seed_keeps_existing_values(session: Session) -> None:
@@ -86,3 +86,38 @@ def test_seed_adds_new_defaults_to_existing_db(session: Session) -> None:
     # 이미 있는 값은 새 초기값으로 덮어쓰지 않는다
     assert settings.get(session, "disclosure.exclude") == old_exclude
     assert settings.get(session, "backfill.years") == 3
+
+
+def test_seed_inserts_macro_series(session: Session) -> None:
+    seed(session)
+    session.commit()
+    rows = session.scalars(select(MacroSeries).order_by(MacroSeries.sort_order)).all()
+    assert [row.sort_order for row in rows] == list(range(1, 11))
+    assert all(row.is_active for row in rows)
+    found = [
+        (row.code, row.name, row.unit, row.adapter, row.source_code, row.frequency, row.display)
+        for row in rows
+    ]
+    assert found == [
+        ("KR_BASE_RATE", "한국 기준금리", "%", "ecos", "722Y001/D/0101000", "D", "value"),
+        ("KR_BOND_3Y", "국고채 3년", "%", "ecos", "817Y002/D/010200000", "D", "value"),
+        ("US_FED_RATE", "미국 기준금리", "%", "fred", "DFEDTARU", "D", "value"),
+        ("US_BOND_10Y", "미국 국채 10년", "%", "yahoo", "^TNX", "D", "value"),
+        ("USD_KRW", "원/달러", "원", "ecos", "731Y001/D/0000001", "D", "value"),
+        ("DXY", "달러 인덱스", "-", "yahoo", "DX-Y.NYB", "D", "value"),
+        ("GOLD", "금 현물", "달러", "goldapi", "XAU", "D", "value"),
+        ("WTI", "WTI 유가", "달러", "yahoo", "CL=F", "D", "value"),
+        ("US_CPI", "미국 소비자물가", "%", "fred", "CPIAUCSL", "M", "yoy"),
+        ("VIX", "VIX", "-", "yahoo", "^VIX", "D", "value"),
+    ]
+
+
+def test_seed_keeps_existing_macro_series(session: Session) -> None:
+    seed(session)
+    gold = session.scalars(select(MacroSeries).where(MacroSeries.code == "GOLD")).one()
+    gold.name, gold.is_active, gold.sort_order = "금", False, 99
+    session.commit()
+    seed(session)
+    session.commit()
+    assert session.scalar(select(func.count()).select_from(MacroSeries)) == 10
+    assert (gold.name, gold.is_active, gold.sort_order) == ("금", False, 99)

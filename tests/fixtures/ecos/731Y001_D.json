@@ -1,0 +1,87 @@
+{
+ "StatisticSearch": {
+  "list_total_count": 5,
+  "row": [
+   {
+    "STAT_CODE": "731Y001",
+    "STAT_NAME": "3.1.1.1. 주요국 통화의 대원화환율",
+    "ITEM_CODE1": "0000001",
+    "ITEM_NAME1": "원/미국달러(매매기준율)",
+    "ITEM_CODE2": null,
+    "ITEM_NAME2": null,
+    "ITEM_CODE3": null,
+    "ITEM_NAME3": null,
+    "ITEM_CODE4": null,
+    "ITEM_NAME4": null,
+    "UNIT_NAME": "원",
+    "WGT": null,
+    "TIME": "20261218",
+    "DATA_VALUE": "1349.9"
+   },
+   {
+    "STAT_CODE": "731Y001",
+    "STAT_NAME": "3.1.1.1. 주요국 통화의 대원화환율",
+    "ITEM_CODE1": "0000001",
+    "ITEM_NAME1": "원/미국달러(매매기준율)",
+    "ITEM_CODE2": null,
+    "ITEM_NAME2": null,
+    "ITEM_CODE3": null,
+    "ITEM_NAME3": null,
+    "ITEM_CODE4": null,
+    "ITEM_NAME4": null,
+    "UNIT_NAME": "원",
+    "WGT": null,
+    "TIME": "20261221",
+    "DATA_VALUE": "1340.9"
+   },
+   {
+    "STAT_CODE": "731Y001",
+    "STAT_NAME": "3.1.1.1. 주요국 통화의 대원화환율",
+    "ITEM_CODE1": "0000001",
+    "ITEM_NAME1": "원/미국달러(매매기준율)",
+    "ITEM_CODE2": null,
+    "ITEM_NAME2": null,
+    "ITEM_CODE3": null,
+    "ITEM_NAME3": null,
+    "ITEM_CODE4": null,
+    "ITEM_NAME4": null,
+    "UNIT_NAME": "원",
+    "WGT": null,
+    "TIME": "20261222",
+    "DATA_VALUE": "1337.2"
+   },
+   {
+    "STAT_CODE": "731Y001",
+    "STAT_NAME": "3.1.1.1. 주요국 통화의 대원화환율",
+    "ITEM_CODE1": "0000001",
+    "ITEM_NAME1": "원/미국달러(매매기준율)",
+    "ITEM_CODE2": null,
+    "ITEM_NAME2": null,
+    "ITEM_CODE3": null,
+    "ITEM_NAME3": null,
+    "ITEM_CODE4": null,
+    "ITEM_NAME4": null,
+    "UNIT_NAME": "원",
+    "WGT": null,
+    "TIME": "20261223",
+    "DATA_VALUE": "1337.6"
+   },
+   {
+    "STAT_CODE": "731Y001",
+    "STAT_NAME": "3.1.1.1. 주요국 통화의 대원화환율",
+    "ITEM_CODE1": "0000001",
+    "ITEM_NAME1": "원/미국달러(매매기준율)",
+    "ITEM_CODE2": null,
+    "ITEM_NAME2": null,
+    "ITEM_CODE3": null,
+    "ITEM_NAME3": null,
+    "ITEM_CODE4": null,
+    "ITEM_NAME4": null,
+    "UNIT_NAME": "원",
+    "WGT": null,
+    "TIME": "20261224",
+    "DATA_VALUE": "1338.2"
+   }
+  ]
+ }
+}

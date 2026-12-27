@@ -1,0 +1,130 @@
+{
+ "realtime_start": "2026-12-26",
+ "realtime_end": "2026-12-26",
+ "observation_start": "2026-12-08",
+ "observation_end": "2026-12-27",
+ "units": "lin",
+ "output_type": 1,
+ "file_type": "json",
+ "order_by": "observation_date",
+ "sort_order": "asc",
+ "count": 19,
+ "offset": 0,
+ "limit": 100000,
+ "observations": [
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-08",
+   "value": "4"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-09",
+   "value": "4"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-10",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-11",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-12",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-13",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-14",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-15",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-16",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-17",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-18",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-19",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-20",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-21",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-22",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-23",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-24",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-25",
+   "value": "4.25"
+  },
+  {
+   "realtime_start": "2026-12-26",
+   "realtime_end": "2026-12-26",
+   "date": "2026-12-26",
+   "value": "4.25"
+  }
+ ]
+}

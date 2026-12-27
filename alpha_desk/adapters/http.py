@@ -4,7 +4,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import Any
 
 import httpx
@@ -44,12 +44,19 @@ class HttpCaller:
         min_interval: float,
         *,
         secrets: Iterable[str] = (),
+        no_retry_statuses: Collection[int] = (),
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """`no_retry_statuses`는 재시도하지 않을 상태 코드다(기본은 없음).
+
+        한도가 아주 작거나(gold-api) 자동 요청을 차단하는(BLS) 제공자는 429를 다시 부르지 않는다.
+        이 코드의 응답은 다른 응답처럼 그대로 돌려주고 판정은 어댑터가 한다.
+        """
         self.adapter = adapter
         self._min_interval = min_interval
+        self._no_retry_statuses = frozenset(no_retry_statuses)
         self._secrets = {secret for secret in secrets if secret}
         self._client = httpx.Client(timeout=TIMEOUT_SECONDS, transport=transport)
         self._sleep = sleep
@@ -93,6 +100,8 @@ class HttpCaller:
     ) -> httpx.Response:
         """한 번 호출한다. 네트워크 오류, 시간 초과, HTTP 429, 5xx는 재시도한다.
 
+        만들 때 `no_retry_statuses`로 정한 상태 코드는 재시도하지 않고 그대로 돌려준다.
+
         응답을 풀지 못하거나 리다이렉트가 끝나지 않는 등 httpx의 다른 요청 오류도 재시도한다.
 
         `is_temporary`는 HTTP 200으로 오는 한도 초과처럼 본문으로만 알 수 있는 일시 오류를
@@ -110,6 +119,8 @@ class HttpCaller:
                 cause = self.sanitize(f"{type(exc).__name__}: {exc}")
             else:
                 status = response.status_code
+                if status in self._no_retry_statuses:
+                    return response
                 if status == 429 or status >= 500:
                     cause = f"HTTP {status}"
                 elif is_temporary is not None and is_temporary(response):

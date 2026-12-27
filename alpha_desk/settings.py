@@ -1,5 +1,6 @@
 """운영 설정값. DB의 `setting` 테이블에 JSON으로 저장한다."""
 
+import copy
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -41,6 +42,101 @@ DEFAULTS: dict[str, Any] = {
     "route.investor_flows": {"KR": ["kiwoom"]},
     "route.disclosures": {"KR": ["dart"], "US": ["edgar"]},
     "route.financials": {"KR": ["dart"], "US": ["edgar"]},
+    # 시장별로 브리핑과 대시보드에 싣는 거시지표의 코드와 순서(메시지 명세 2.1절)
+    "briefing.macro": {
+        "KR": ["USD_KRW", "KR_BOND_3Y", "GOLD", "WTI"],
+        "US": ["US_BOND_10Y", "DXY", "VIX", "WTI", "GOLD"],
+    },
+    # 거시지표 화면에 보여 줄 다가오는 기간과 지난 기간, 브리핑에 실을 기간(일)
+    "event.upcoming_days": 60,
+    "event.past_days": 30,
+    "event.briefing_days": 7,
+    # 자동으로 받을 발표. `source_code`는 그 출처가 쓰는 발표 이름이나 번호 그대로다.
+    # `note`는 어댑터가 시각을 주지 않을 때 쓰는 기본 메모다. 목록에서 빼면 받지 않는다
+    "event.releases": [
+        {
+            "key": "cpi",
+            "title": "미국 소비자물가",
+            "adapter": "bls",
+            "source_code": "Consumer Price Index",
+            "importance": "high",
+            "related": ["US_CPI", "US_BOND_10Y"],
+            "note": None,
+        },
+        {
+            "key": "employment",
+            "title": "미국 고용 보고서",
+            "adapter": "bls",
+            "source_code": "Employment Situation",
+            "importance": "high",
+            "related": ["US_BOND_10Y", "DXY"],
+            "note": None,
+        },
+        {
+            "key": "gdp",
+            "title": "미국 GDP",
+            "adapter": "bea",
+            "source_code": "Gross Domestic Product",
+            "importance": "normal",
+            "related": ["US_BOND_10Y"],
+            "note": None,
+        },
+        {
+            "key": "pce",
+            "title": "미국 개인소비지출 물가",
+            "adapter": "bea",
+            "source_code": "Personal Income and Outlays",
+            "importance": "normal",
+            "related": ["US_BOND_10Y"],
+            "note": None,
+        },
+        {
+            "key": "retail",
+            "title": "미국 소매판매",
+            "adapter": "fred",
+            "source_code": "9",
+            "importance": "normal",
+            "related": ["US_BOND_10Y"],
+            "note": "한국시간 22:30 (서머타임 21:30)",
+        },
+    ],
+    # 규칙으로 계산할 이벤트. 날짜는 `day`(매월 그 날) 또는 `nth`와 `weekday`(매월 n번째 요일)로
+    # 적는다. `quarter_end`가 있으면 3·6·9·12월에는 그 값으로 덮어쓴다(동시만기일)
+    "event.rules": [
+        {
+            "key": "kr_option_expiry",
+            "title": "한국 옵션 만기일",
+            "region": "KR",
+            "category": "market",
+            "importance": "normal",
+            "related": [],
+            "note": None,
+            "nth": 2,
+            "weekday": "thu",
+            "quarter_end": {"title": "한국 선물·옵션 동시만기일", "importance": "high"},
+        },
+        {
+            "key": "us_option_expiry",
+            "title": "미국 옵션 만기일",
+            "region": "US",
+            "category": "market",
+            "importance": "normal",
+            "related": [],
+            "note": None,
+            "nth": 3,
+            "weekday": "fri",
+        },
+        {
+            "key": "kr_trade",
+            "title": "한국 수출입동향",
+            "region": "KR",
+            "category": "data",
+            "importance": "normal",
+            "related": ["USD_KRW"],
+            "note": None,
+            "day": 1,
+        },
+    ],
 }
 
 
@@ -50,10 +146,13 @@ def _check_key(key: str) -> None:
 
 
 def get(session: Session, key: str) -> Any:
-    """설정값을 돌려준다. DB에 없으면 초기값이다."""
+    """설정값을 돌려준다. DB에 없으면 초기값이다.
+
+    초기값은 복사해서 준다. 받은 목록이나 사전을 고쳐도 초기값 표가 바뀌지 않는다.
+    """
     _check_key(key)
     row = session.get(Setting, key)
-    return DEFAULTS[key] if row is None else json.loads(row.value)
+    return copy.deepcopy(DEFAULTS[key]) if row is None else json.loads(row.value)
 
 
 def put(session: Session, key: str, value: Any) -> None:

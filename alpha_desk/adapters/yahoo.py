@@ -1,4 +1,4 @@
-"""yfinance 어댑터(미국 일봉). 어댑터 명세(DG01) 6.1절의 확인 결과를 따른다."""
+"""yfinance 어댑터(미국 일봉, 거시지표). 어댑터 명세(DG01) 6.1절의 확인 결과를 따른다."""
 
 import datetime as dt
 import json
@@ -23,6 +23,7 @@ from alpha_desk.config import Config
 from alpha_desk.domain import (
     DailyBar,
     FormatChangedError,
+    MacroPoint,
     Market,
     NotSupportedError,
     SymbolKind,
@@ -38,6 +39,7 @@ CHECK_CODE = "SPY"
 CHECK_DAYS = 5
 ONE_DAY = dt.timedelta(days=1)
 PRICE_COLUMNS = ("Open", "High", "Low", "Close")
+CLOSE_COLUMN = "Close"
 REQUIRED_COLUMNS = (*PRICE_COLUMNS, "Volume")
 RAW_ROWS = 5  # 오류에 담는 원본 표의 행 수
 
@@ -98,7 +100,7 @@ def _bar(stamp: object, row: dict[str, object]) -> DailyBar:
 
 
 class YahooAdapter:
-    """일봉(미국 종목·ETF·지수). 거시지표는 M4에서 더한다. 키가 필요 없다."""
+    """일봉(미국 종목·ETF·지수)과 거시지표(금리, 달러 인덱스, 유가, VIX). 키가 필요 없다."""
 
     name = "yahoo"
 
@@ -136,18 +138,53 @@ class YahooAdapter:
             raise NotSupportedError(self.name, "daily_bars", f"지원하지 않는 대상: {market} {kind}")
         return self._bars("daily_bars", code, start, end)
 
-    def _bars(self, operation: str, code: str, start: dt.date, end: dt.date) -> list[DailyBar]:
-        if start > end:
+    def macro_points(self, code: str, start: dt.date, end: dt.date) -> list[MacroPoint]:
+        """거시지표의 일별 종가. 코드는 yahoo 코드다(`^TNX`, `DX-Y.NYB`, `CL=F`, `^VIX`).
+
+        일봉과 같은 조회를 쓰므로 진행 중인 봉도 일봉처럼 그대로 돌려준다.
+        """
+        operation = "macro_points"
+        loaded = self._table(operation, code, start, end, (CLOSE_COLUMN,))
+        if loaded is None:
             return []
+        table, raw = loaded
+        found: dict[dt.date, MacroPoint] = {}
+        for stamp, close in zip(table.index, table[CLOSE_COLUMN].tolist(), strict=True):
+            if not isinstance(stamp, pd.Timestamp):
+                raise FormatChangedError(self.name, operation, f"날짜가 아닙니다: {stamp!r}", raw)
+            # 종가가 없는 날(휴일 행)은 값이 없는 것이라 버린다
+            if isinstance(close, float) and math.isnan(close):
+                continue
+            try:
+                value = round(_number(close, CLOSE_COLUMN), 4)
+            except ValueError as exc:
+                raise FormatChangedError(self.name, operation, f"{stamp}: {exc}", raw) from exc
+            if start <= stamp.date() <= end:
+                found[stamp.date()] = MacroPoint(date=stamp.date(), value=value)
+        return [found[date] for date in sorted(found)]
+
+    def _table(
+        self, operation: str, code: str, start: dt.date, end: dt.date, columns: tuple[str, ...]
+    ) -> tuple[pd.DataFrame, str] | None:
+        """일봉 표와 오류에 담을 원본 일부. 자료가 없으면 `None`이다. 필요한 열을 확인한다."""
+        if start > end:
+            return None
         table = self._call(operation, code, start, end)
         if table is None or table.empty:
-            return []
+            return None
         raw = table.head(RAW_ROWS).to_csv()
-        missing = [name for name in REQUIRED_COLUMNS if name not in table.columns]
+        missing = [name for name in columns if name not in table.columns]
         if missing:
             raise FormatChangedError(
                 self.name, operation, f"응답에 {', '.join(missing)} 열이 없습니다", raw
             )
+        return table, raw
+
+    def _bars(self, operation: str, code: str, start: dt.date, end: dt.date) -> list[DailyBar]:
+        loaded = self._table(operation, code, start, end, REQUIRED_COLUMNS)
+        if loaded is None:
+            return []
+        table, raw = loaded
         found: dict[dt.date, DailyBar] = {}
         rows = table[list(REQUIRED_COLUMNS)].to_dict("records")
         for stamp, row in zip(table.index, rows, strict=True):

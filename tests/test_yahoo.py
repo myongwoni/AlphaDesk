@@ -21,6 +21,7 @@ from alpha_desk.config import Config
 from alpha_desk.domain import (
     DailyBar,
     FormatChangedError,
+    MacroPoint,
     Market,
     NotSupportedError,
     SymbolKind,
@@ -359,3 +360,113 @@ def test_setup_moves_cache_into_project_and_raises_errors(
 def test_yahoo_is_registered(config: Config) -> None:
     routing.register_adapters(config)
     assert isinstance(routing.get("yahoo"), YahooAdapter)
+
+
+# --- 거시지표 ---
+
+MACRO_CODES = ("^TNX", "DX-Y.NYB", "CL=F", "^VIX")
+
+
+def _macro_sample(code: str) -> pd.DataFrame:
+    """거시 표본을 yfinance의 표로 만든다. 12-11부터 12-26까지 12행이고 휴일은 종가가 비어 있다.
+
+    표본에는 사전 확인에서 받은 종가만 있다. 나머지 가격 열은 종가로 채우고 거래량은 0으로 둔다.
+    """
+    closes = json.loads((FIXTURES / "macro_close.json").read_text(encoding="utf-8"))[code]
+    index = pd.DatetimeIndex(
+        [pd.Timestamp(day, tz="America/New_York") for day in closes], name="Date"
+    )
+    values = [float("nan") if close is None else close for close in closes.values()]
+    table = pd.DataFrame({name: values for name in ("Open", "High", "Low", "Close")}, index=index)
+    table["Volume"] = 0
+    return table
+
+
+def _macro(
+    server: FakeYahoo, code: str = "^TNX", start: dt.date = START, end: dt.date = END
+) -> list[MacroPoint]:
+    return server.adapter().macro_points(code, start, end)
+
+
+@pytest.mark.parametrize(
+    ("code", "count", "first", "last"),
+    [
+        ("^TNX", 10, (dt.date(2026, 12, 11), 4.883), (dt.date(2026, 12, 24), 5.028)),
+        ("DX-Y.NYB", 9, (dt.date(2026, 12, 14), 105.92), (dt.date(2026, 12, 24), 106.06)),
+        ("CL=F", 9, (dt.date(2026, 12, 14), 77.52), (dt.date(2026, 12, 24), 80.93)),
+        ("^VIX", 9, (dt.date(2026, 12, 14), 24.61), (dt.date(2026, 12, 24), 14.82)),
+    ],
+)
+def test_macro_points_return_close_and_drop_missing_days(
+    code: str, count: int, first: tuple[dt.date, float], last: tuple[dt.date, float]
+) -> None:
+    server = FakeYahoo(_always(_macro_sample(code)))
+    points = contract.check_normal(lambda: _macro(server, code), MacroPoint, count)
+    assert (points[0].date, points[0].value) == first
+    assert (points[-1].date, points[-1].value) == last
+    assert server.calls == [(code, START, END)]  # 지표 하나에 한 번이다
+
+
+def test_macro_points_need_only_close_column() -> None:
+    table = _macro_sample("^VIX")[["Close"]]
+    assert len(_macro(FakeYahoo(_always(table)), "^VIX")) == 9
+
+
+def test_macro_points_round_to_four_decimals() -> None:
+    table = _macro_sample("^TNX")
+    table.loc[table.index[0], "Close"] = 4.883000087738037
+    assert _macro(FakeYahoo(_always(table)))[0].value == 4.883
+
+
+def test_macro_points_keep_latest_bar_like_daily_bars() -> None:
+    # 일봉과 같이 진행 중인 봉을 빼지 않는다. 현재 시각(12-26)과 같은 날의 봉도 돌려준다
+    table = _macro_sample("^TNX")
+    table.loc[table.index[-1], "Close"] = 5.04
+    assert _macro(FakeYahoo(_always(table)))[-1] == MacroPoint(date=NOW.date(), value=5.04)
+
+
+def test_macro_points_drop_rows_out_of_range_and_duplicates() -> None:
+    table = _macro_sample("^TNX")
+    table = pd.concat([table.iloc[::-1], table.tail(3)])
+    points = _macro(FakeYahoo(_always(table)), "^TNX", dt.date(2026, 12, 22), dt.date(2026, 12, 23))
+    assert [(point.date.day, point.value) for point in points] == [(22, 5.011), (23, 5.028)]
+
+
+def test_macro_points_start_after_end_does_not_call() -> None:
+    server = FakeYahoo(_always(_macro_sample("^TNX")))
+    assert _macro(server, "^TNX", END, START) == []
+    assert server.calls == []
+
+
+def test_macro_points_missing_close_column_raises_format_changed() -> None:
+    table = _macro_sample("^TNX").rename(columns={"Close": "Close2"})
+    error = contract.check_missing_field(lambda: _macro(FakeYahoo(_always(table))))
+    assert "Close" in error.cause and error.operation == "macro_points"
+
+
+@pytest.mark.parametrize("value", [float("inf"), "4.9"])
+def test_macro_points_non_numeric_close_raises_format_changed(value: object) -> None:
+    table = _macro_sample("^TNX").astype({"Close": "object"})
+    table.loc[table.index[3], "Close"] = value
+    with pytest.raises(FormatChangedError) as info:
+        _macro(FakeYahoo(_always(table)))
+    assert "Close" in info.value.cause and "2026-12-16" in info.value.cause
+
+
+def test_macro_points_non_date_index_raises_format_changed() -> None:
+    with pytest.raises(FormatChangedError) as info:
+        _macro(FakeYahoo(_always(_macro_sample("^TNX").reset_index(drop=True))))
+    assert "날짜" in info.value.cause
+
+
+def test_macro_points_all_missing_or_no_data_returns_empty() -> None:
+    table = _macro_sample("^TNX")
+    table["Close"] = float("nan")
+    contract.check_empty(lambda: _macro(FakeYahoo(_always(table))))
+    contract.check_empty(lambda: _macro(FakeYahoo(_raising(YFTzMissingError("^NOPE"))), "^NOPE"))
+
+
+def test_macro_points_network_failure_retries_then_temporary() -> None:
+    server = FakeYahoo(_raising(ConnectionError("연결 실패")))
+    error = contract.check_temporary(lambda: _macro(server), lambda: len(server.calls))
+    assert error.operation == "macro_points"

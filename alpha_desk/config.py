@@ -24,6 +24,10 @@ class Config(BaseSettings):
     kiwoom_secret_key: str | None = Field(default=None, repr=False)
     dart_api_key: str | None = Field(default=None, repr=False)
     edgar_contact: str | None = Field(default=None, repr=False)  # SEC 요청에 표기할 연락처
+    ecos_api_key: str | None = Field(default=None, repr=False)
+    fred_api_key: str | None = Field(default=None, repr=False)
+    goldapi_api_key: str | None = Field(default=None, repr=False)
+    user_email: str | None = Field(default=None, repr=False)  # BLS 요청에 표기할 연락처
 
     @field_validator("db_path", mode="before")
     @classmethod
@@ -34,7 +38,15 @@ class Config(BaseSettings):
         return value
 
     @field_validator(
-        "kiwoom_app_key", "kiwoom_secret_key", "dart_api_key", "edgar_contact", mode="before"
+        "kiwoom_app_key",
+        "kiwoom_secret_key",
+        "dart_api_key",
+        "edgar_contact",
+        "ecos_api_key",
+        "fred_api_key",
+        "goldapi_api_key",
+        "user_email",
+        mode="before",
     )
     @classmethod
     def _empty_key_is_unset(cls, value: object) -> object:

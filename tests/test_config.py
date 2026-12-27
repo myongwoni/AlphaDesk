@@ -69,6 +69,35 @@ def test_config_repr_hides_m3_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.dart_api_key == "DARTKEY-PLAIN"  # 값은 그대로 읽힌다
 
 
+def test_load_config_m4_keys_are_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    monkeypatch.delenv("ECOS_API_KEY", raising=False)
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    monkeypatch.setenv("GOLDAPI_API_KEY", "")  # `.env.example`을 그대로 복사한 경우
+    monkeypatch.setenv("USER_EMAIL", "   ")
+    config = load_config(env_file=None)
+    assert config.ecos_api_key is None and config.fred_api_key is None
+    assert config.goldapi_api_key is None and config.user_email is None
+    monkeypatch.setenv("ECOS_API_KEY", "ecos")
+    monkeypatch.setenv("FRED_API_KEY", " fred\n")
+    monkeypatch.setenv("GOLDAPI_API_KEY", "gold")
+    monkeypatch.setenv("USER_EMAIL", " someone@example.com ")
+    config = load_config(env_file=None)
+    assert (config.ecos_api_key, config.fred_api_key) == ("ecos", "fred")
+    assert (config.goldapi_api_key, config.user_email) == ("gold", "someone@example.com")
+
+
+def test_config_repr_hides_m4_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    names = ("ECOS_API_KEY", "FRED_API_KEY", "GOLDAPI_API_KEY", "USER_EMAIL")
+    for name in names:
+        monkeypatch.setenv(name, f"{name}-PLAIN")
+    config = load_config(env_file=None)
+    shown = f"{config!r} {config}"
+    assert not [name for name in names if f"{name}-PLAIN" in shown]
+    assert config.user_email == "USER_EMAIL-PLAIN"  # 값은 그대로 읽힌다
+
+
 def test_load_config_strips_spaces_around_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DB_PATH", "data/alpha.db")
     monkeypatch.setenv("KIWOOM_APP_KEY", "\tapp ")

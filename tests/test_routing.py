@@ -102,7 +102,31 @@ def test_route_m3_kinds_read_their_settings(
         assert _names(session, data_kind, Market.US, SymbolKind.STOCK) == []  # 미설정
 
 
-def test_adapter_factories_include_disclosure_adapters(config: Config) -> None:
+def test_adapter_factories_include_all_adapters(config: Config) -> None:
     # 만들기만 한다. 키가 없으면 미설정이고 외부를 부르지 않는다
     names = [factory(config).name for factory in routing.ADAPTER_FACTORIES]
-    assert names == ["kiwoom", "yahoo", "dart", "edgar"]
+    assert names == [
+        "kiwoom",
+        "yahoo",
+        "dart",
+        "edgar",
+        "ecos",
+        "fred",
+        "goldapi",
+        "bls",
+        "bea",
+    ]
+
+
+def test_macro_and_event_adapters_are_found_by_name(config: Config) -> None:
+    # 거시지표와 이벤트는 연결 설정 없이 이름으로 찾는다. 키가 없는 어댑터도 등록은 된다
+    routing.register_adapters(config)
+    for name in ("ecos", "fred", "goldapi", "yahoo"):
+        adapter = routing.get(name)
+        assert adapter is not None and hasattr(adapter, "macro_points")
+    for name in ("bls", "bea", "fred"):
+        adapter = routing.get(name)
+        assert adapter is not None and hasattr(adapter, "set_releases")
+        assert hasattr(adapter, "events")
+    available = {adapter.name for adapter in routing.adapters() if adapter.available()}
+    assert available == {"yahoo", "bea"}  # 키가 필요 없는 둘뿐이다

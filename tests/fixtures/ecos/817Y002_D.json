@@ -1,0 +1,87 @@
+{
+ "StatisticSearch": {
+  "list_total_count": 5,
+  "row": [
+   {
+    "STAT_CODE": "817Y002",
+    "STAT_NAME": "1.3.2.1. 시장금리(일별)",
+    "ITEM_CODE1": "010200000",
+    "ITEM_NAME1": "국고채(3년)",
+    "ITEM_CODE2": null,
+    "ITEM_NAME2": null,
+    "ITEM_CODE3": null,
+    "ITEM_NAME3": null,
+    "ITEM_CODE4": null,
+    "ITEM_NAME4": null,
+    "UNIT_NAME": "연%",
+    "WGT": null,
+    "TIME": "20261218",
+    "DATA_VALUE": "3.543"
+   },
+   {
+    "STAT_CODE": "817Y002",
+    "STAT_NAME": "1.3.2.1. 시장금리(일별)",
+    "ITEM_CODE1": "010200000",
+    "ITEM_NAME1": "국고채(3년)",
+    "ITEM_CODE2": null,
+    "ITEM_NAME2": null,
+    "ITEM_CODE3": null,
+    "ITEM_NAME3": null,
+    "ITEM_CODE4": null,
+    "ITEM_NAME4": null,
+    "UNIT_NAME": "연%",
+    "WGT": null,
+    "TIME": "20261221",
+    "DATA_VALUE": "3.528"
+   },
+   {
+    "STAT_CODE": "817Y002",
+    "STAT_NAME": "1.3.2.1. 시장금리(일별)",
+    "ITEM_CODE1": "010200000",
+    "ITEM_NAME1": "국고채(3년)",
+    "ITEM_CODE2": null,
+    "ITEM_NAME2": null,
+    "ITEM_CODE3": null,
+    "ITEM_NAME3": null,
+    "ITEM_CODE4": null,
+    "ITEM_NAME4": null,
+    "UNIT_NAME": "연%",
+    "WGT": null,
+    "TIME": "20261222",
+    "DATA_VALUE": "3.475"
+   },
+   {
+    "STAT_CODE": "817Y002",
+    "STAT_NAME": "1.3.2.1. 시장금리(일별)",
+    "ITEM_CODE1": "010200000",
+    "ITEM_NAME1": "국고채(3년)",
+    "ITEM_CODE2": null,
+    "ITEM_NAME2": null,
+    "ITEM_CODE3": null,
+    "ITEM_NAME3": null,
+    "ITEM_CODE4": null,
+    "ITEM_NAME4": null,
+    "UNIT_NAME": "연%",
+    "WGT": null,
+    "TIME": "20261223",
+    "DATA_VALUE": "3.463"
+   },
+   {
+    "STAT_CODE": "817Y002",
+    "STAT_NAME": "1.3.2.1. 시장금리(일별)",
+    "ITEM_CODE1": "010200000",
+    "ITEM_NAME1": "국고채(3년)",
+    "ITEM_CODE2": null,
+    "ITEM_NAME2": null,
+    "ITEM_CODE3": null,
+    "ITEM_NAME3": null,
+    "ITEM_CODE4": null,
+    "ITEM_NAME4": null,
+    "UNIT_NAME": "연%",
+    "WGT": null,
+    "TIME": "20261224",
+    "DATA_VALUE": "3.456"
+   }
+  ]
+ }
+}

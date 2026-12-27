@@ -59,6 +59,22 @@ def test_format_is_immutable() -> None:
 def test_optional_field_defaults_to_none() -> None:
     section = domain.MessageSection(lines=("a",), is_table=False)
     assert section.heading is None
+    event = domain.Event(
+        source_id="cpi:2027-01-13",
+        date=domain.dt.date(2027, 1, 13),
+        region=domain.Region.US,
+        category=domain.EventCategory.DATA,
+        title="미국 소비자물가",
+    )
+    assert event.symbol is None and event.note is None
+
+
+def test_m4_values_match_spec() -> None:
+    # DB에 문자열로 저장하는 값이다(DB 명세 3.4절·3.5절)
+    assert (domain.DataKind.MACRO, domain.DataKind.EVENTS) == ("macro", "events")
+    assert [str(value) for value in domain.Importance] == ["high", "normal"]
+    assert [str(value) for value in domain.MacroFrequency] == ["D", "M"]
+    assert [str(value) for value in domain.MacroDisplay] == ["value", "yoy"]
 
 
 @pytest.mark.parametrize("name", SPEC_ERRORS)

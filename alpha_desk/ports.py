@@ -1,7 +1,8 @@
 """기능별 인터페이스. 어댑터 명세(DG01) 1절·3절을 따른다. 모든 메서드는 동기 호출이다."""
 
 import datetime as dt
-from typing import Protocol
+from collections.abc import Mapping, Sequence
+from typing import Any, Protocol
 
 from alpha_desk.domain import (
     Company,
@@ -75,6 +76,14 @@ class EventSource(Protocol):
     def events(
         self, start: dt.date, end: dt.date, symbols: list[str] | None = None
     ) -> list[Event]: ...
+
+
+class ReleaseSource(EventSource, Protocol):
+    """지표 발표일을 주는 어댑터(`bls`, `bea`, `fred`). 받을 발표는 수집기가 넘긴다."""
+
+    def set_releases(self, releases: Sequence[Mapping[str, Any]]) -> None:
+        """설정 `event.releases`를 그대로 받는다. 어댑터는 `adapter`가 자기 이름인 발표만 쓴다."""
+        ...
 
 
 class TextWriter(Protocol):
