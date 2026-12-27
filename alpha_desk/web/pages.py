@@ -9,14 +9,25 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from alpha_desk import queries, routing
-from alpha_desk.domain import Market, SymbolKind
+from alpha_desk import queries, routing, settings
+from alpha_desk.domain import EventCategory, Importance, Market, Region, SymbolKind
 from alpha_desk.scheduler import KST
 from alpha_desk.web import current_time, get_session, price_precision, render
 
 router = APIRouter()
 
 MARKET_LABELS = {Market.KR: "국장", Market.US: "미장"}
+# 이벤트의 지역, 분류, 출처의 화면 이름. 표에 없는 출처(어댑터)는 이름 그대로 적는다
+REGION_LABELS = {Region.KR: "한국", Region.US: "미국", Region.ETC: "기타"}
+CATEGORY_LABELS = {
+    EventCategory.POLICY: "통화정책",
+    EventCategory.DATA: "지표 발표",
+    EventCategory.MARKET: "시장 일정",
+    EventCategory.EARNINGS: "실적",
+    EventCategory.POLITICS: "정치",
+    EventCategory.OTHER: "기타",
+}
+SOURCE_LABELS = {"rule": "규칙", "manual": "직접"}
 # 관심종목 표의 "신규 공시"로 세는 한국 날짜의 수(오늘과 어제)
 NEW_DISCLOSURE_DAYS = 2
 
@@ -67,12 +78,65 @@ def dashboard(
             if quote.symbol.kind == SymbolKind.STOCK
         },
         "disclosures": queries.market_disclosures(session, selected),
+        "macro_stats": _briefing_macro(session, selected, now.astimezone(KST).date()),
         "as_of": max(index_dates or watch_dates, default=None),
         # 키가 없어서 일봉을 한 번도 받지 못한 상태. 이유와 할 일을 화면에 적는다
         "kiwoom_missing": not (index_dates or watch_dates)
         and (kiwoom is None or not kiwoom.available()),
     }
     return render(request, session, "dashboard.html", context)
+
+
+def _briefing_macro(session: Session, market: Market, today: dt.date) -> list[queries.MacroStat]:
+    """그 시장의 브리핑에 싣는 거시지표의 최신 값과 변화. 설정 `briefing.macro`의 순서다.
+
+    설정에 적혔지만 없거나 꺼진 지표는 뺀다. 최신 두 값만 쓰므로 최근 값만 읽는다.
+    """
+    codes = settings.get(session, "briefing.macro").get(market, [])
+    by_code = {series.code: series for series in queries.macro_series(session)}
+    chosen = [by_code[code] for code in codes if code in by_code]
+    start = today - dt.timedelta(days=queries.MACRO_STAT_DAYS)
+    return queries.macro_stats(chosen, queries.macro_points(session, chosen, start))
+
+
+@router.get("/macro")
+def macro(
+    request: Request,
+    session: Annotated[Session, Depends(get_session)],
+    now: Annotated[dt.datetime, Depends(current_time)],
+) -> HTMLResponse:
+    today = now.astimezone(KST).date()  # 이벤트의 "오늘"은 한국 날짜다
+    upcoming_days = settings.get(session, "event.upcoming_days")
+    past_days = settings.get(session, "event.past_days")
+    # 꺼진 지표도 읽는다. 카드에는 싣지 않지만 이벤트의 관련 지표 이름과 영향에 쓴다
+    series = queries.macro_series(session, active_only=False)
+    # 카드의 최신 두 값과 지난 이벤트의 영향에 쓸 만큼만 읽는다(차트는 API가 따로 읽는다)
+    points = queries.macro_points(
+        session, series, today - dt.timedelta(days=queries.MACRO_STAT_DAYS + past_days)
+    )
+    by_code = {item.code: item for item in series}
+    events = queries.events_between(
+        session, today - dt.timedelta(days=past_days), today + dt.timedelta(days=upcoming_days)
+    )
+    context = {
+        "active": "macro",
+        "stats": queries.macro_stats([item for item in series if item.is_active], points),
+        # (이벤트, 남은 일수). 오늘 것은 다가오는 쪽에 둔다
+        "upcoming": [(event, (event.date - today).days) for event in events if event.date >= today],
+        # (이벤트, 관련 지표가 움직인 폭). 최근 것이 위다
+        "past": [
+            (event, queries.macro_impacts(event, by_code, points))
+            for event in reversed(events)
+            if event.date < today
+        ],
+        "upcoming_days": upcoming_days,
+        "past_days": past_days,
+        "series_names": {item.code: item.name for item in series},
+        "regions": REGION_LABELS,
+        "categories": CATEGORY_LABELS,
+        "high": Importance.HIGH,
+    }
+    return render(request, session, "macro.html", context)
 
 
 @router.get("/symbols/{market}/{code}")

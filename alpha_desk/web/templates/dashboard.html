@@ -75,7 +75,31 @@
     {% endif %}
   </section>
 
-  <section class="card col-12" id="disclosures">
+  {# 거시지표와 최근 공시는 넓은 화면에서 나란히, 좁은 화면에서는 위아래로 놓인다(app.css). #}
+  <section class="card col-5" id="macro">
+    <h2>거시지표 <a class="more" href="/macro">거시지표 화면 →</a></h2>
+    {% if macro_stats %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>지표</th><th class="num">값</th><th class="num">변화</th><th class="num">기준일</th></tr></thead>
+        <tbody>
+          {% for stat in macro_stats %}
+          <tr>
+            <td>{{ stat.series.name }}</td>
+            <td class="num">{{ stat.value|macro_value }}{% if stat.value is not none and stat.series.unit == "%" %}%{% endif %}</td>
+            <td class="num {{ stat.change|direction }}">{{ stat|macro_change }}</td>
+            <td class="num flat">{{ stat.date|month if stat.series.frequency == "M" else stat.date|date }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="note">이 시장에 싣는 거시지표가 없습니다</p>
+    {% endif %}
+  </section>
+
+  <section class="card col-7" id="disclosures">
     <h2>최근 공시</h2>
     {% if disclosures %}
     <ul class="list">

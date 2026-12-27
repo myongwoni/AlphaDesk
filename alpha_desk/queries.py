@@ -1,18 +1,32 @@
 """화면과 메시지가 함께 쓰는 조회 함수."""
 
 import datetime as dt
-from collections.abc import Collection, Iterable
-from dataclasses import dataclass
+from bisect import bisect_left
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, replace
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from alpha_desk.domain import Account, FiscalPeriod, LoadStatus, Market, RunStatus, SymbolKind
+from alpha_desk.domain import (
+    Account,
+    EventCategory,
+    FiscalPeriod,
+    LoadStatus,
+    MacroDisplay,
+    MacroFrequency,
+    Market,
+    RunStatus,
+    SymbolKind,
+)
 from alpha_desk.models import (
     CollectRun,
     Disclosure,
+    Event,
     Financial,
     InvestorFlowDaily,
+    MacroSeries,
+    MacroValue,
     PriceDaily,
     Symbol,
 )
@@ -42,6 +56,37 @@ STALE_FINANCIAL_DAYS = 200
 STALE_SHARES_DAYS = 366
 # 실적 표에 싣는 손익 항목
 INCOME_ACCOUNTS = (Account.REVENUE, Account.OPERATING_INCOME, Account.NET_INCOME)
+# 변화를 %p로 적는 단위(금리)
+POINT_UNIT = "%"
+# `yoy` 값을 내려고 시작일보다 더 앞에서부터 읽는 일수(전년 같은 달)
+YOY_LOOKBACK_DAYS = 366
+# 카드와 대시보드의 최신 값·변화에 읽는 기간(약 14개월). 월간 지표의 최근 두 값이 넉넉히 든다
+MACRO_STAT_DAYS = 430
+# 일별 지표에서 이벤트 날짜와 그 뒤 첫 값 사이에 허용하는 일수. 넘으면 그 이벤트의 값이 아니다
+EVENT_VALUE_MAX_DAYS = 7
+
+
+@dataclass(frozen=True)
+class MacroPoint:
+    """거시지표의 화면에 보이는 값 하나. `yoy` 지표는 전년 같은 달 대비 %다."""
+
+    date: dt.date
+    value: float
+
+
+@dataclass(frozen=True)
+class MacroStat:
+    """거시지표의 값 하나와 그 직전 값 대비 변화. 값이 없으면 날짜와 값이 `None`이다.
+
+    `change`는 `in_points`가 참이면 차이(%p), 거짓이면 등락률(%)이다. 직전 값이 없거나
+    등락률을 낼 수 없으면(직전 값이 0 이하) `None`이다.
+    """
+
+    series: MacroSeries
+    in_points: bool
+    date: dt.date | None = None
+    value: float | None = None
+    change: float | None = None
 
 
 @dataclass(frozen=True)
@@ -461,3 +506,160 @@ def disclosure_counts(
         .group_by(Disclosure.symbol_id)
     )
     return {symbol_id: count for symbol_id, count in rows}
+
+
+def macro_series(session: Session, active_only: bool = True) -> list[MacroSeries]:
+    """거시지표를 화면의 순서(`sort_order`)로 돌려준다. 기본은 켜진 것만이다."""
+    query = select(MacroSeries).order_by(MacroSeries.sort_order, MacroSeries.id)
+    if active_only:
+        query = query.where(MacroSeries.is_active)
+    return list(session.scalars(query))
+
+
+def macro_points(
+    session: Session, series: Collection[MacroSeries], start: dt.date | None = None
+) -> dict[int, list[MacroPoint]]:
+    """지표(id)별 화면에 보이는 값. 날짜 오름차순이며 값이 없는 지표는 빈 목록이다.
+
+    지표마다 조회하지 않도록 한 번에 읽는다. `start`를 주면 그날 이후의 값만 돌려준다.
+    """
+    query = (
+        select(MacroValue.series_id, MacroValue.date, MacroValue.value)
+        .where(MacroValue.series_id.in_([item.id for item in series]))
+        .order_by(MacroValue.series_id, MacroValue.date)
+    )
+    if start is not None:
+        # `yoy` 값은 한 해 전의 지수가 있어야 낼 수 있다. 그 지표만 더 앞에서부터 읽는다
+        yoy_ids = [item.id for item in series if item.display == MacroDisplay.YOY]
+        lookback = start - dt.timedelta(days=YOY_LOOKBACK_DAYS)
+        query = query.where(
+            (MacroValue.date >= start)
+            | (MacroValue.series_id.in_(yoy_ids) & (MacroValue.date >= lookback))
+        )
+    rows: dict[int, list[tuple[dt.date, float]]] = {}
+    for series_id, date, value in session.execute(query):
+        rows.setdefault(series_id, []).append((date, value))
+    return {
+        item.id: [
+            point
+            for point in _display_points(item, rows.get(item.id, []))
+            if start is None or point.date >= start
+        ]
+        for item in series
+    }
+
+
+def _display_points(series: MacroSeries, rows: list[tuple[dt.date, float]]) -> list[MacroPoint]:
+    """저장된 값을 화면에 보이는 값으로 바꾼다.
+
+    `yoy` 지표는 `(이번 달 ÷ 12개월 전 − 1) × 100`을 소수 둘째 자리로 낸다. 12개월 전 값이
+    없으면(0이어도) 그 달은 뺀다.
+    """
+    if series.display != MacroDisplay.YOY:
+        return [MacroPoint(date, value) for date, value in rows]
+    by_month = {(date.year, date.month): value for date, value in rows}
+    points = []
+    for date, value in rows:
+        base = by_month.get((date.year - 1, date.month))
+        if base:
+            points.append(MacroPoint(date, round((value / base - 1) * 100, 2)))
+    return points
+
+
+def _macro_stat(series: MacroSeries, points: list[MacroPoint], index: int | None) -> MacroStat:
+    """`points[index]`를 그 직전 값과 견준다. `index`가 없거나 범위 밖이면 값이 없는 요약이다."""
+    in_points = series.unit == POINT_UNIT or series.display == MacroDisplay.YOY
+    if index is None or not 0 <= index < len(points):
+        return MacroStat(series, in_points)
+    point, change = points[index], None
+    if index > 0:
+        previous = points[index - 1].value
+        if in_points:
+            change = point.value - previous
+        elif previous > 0:  # 0 이하의 값에 대한 등락률은 뜻이 없다
+            change = (point.value / previous - 1) * 100
+    return MacroStat(series, in_points, point.date, point.value, change)
+
+
+def macro_stats(
+    series: Iterable[MacroSeries], points: Mapping[int, list[MacroPoint]]
+) -> list[MacroStat]:
+    """지표별 최신 값과 변화. 받은 지표의 순서를 지킨다. `points`는 `macro_points`의 결과다."""
+    return [
+        _macro_stat(item, points.get(item.id, []), len(points.get(item.id, [])) - 1)
+        for item in series
+    ]
+
+
+def macro_impacts(
+    event: Event, series_by_code: Mapping[str, MacroSeries], points: Mapping[int, list[MacroPoint]]
+) -> list[MacroStat]:
+    """이벤트의 관련 지표가 움직인 폭. 관련 지표의 순서이며 없는 지표 코드는 뺀다.
+
+    지표마다 이벤트가 가리키는 값(`macro_event_date`)을 그 직전 값과 견준다. 그런 값이 없으면
+    값이 없는 요약이다. 월간 지표는 직전 값이 바로 앞 달의 것일 때만 변화를 낸다.
+    """
+    impacts = []
+    for code in event.related or []:
+        series = series_by_code.get(code)
+        if series is None:
+            continue
+        own = points.get(series.id, [])
+        index = _event_index(series, own, event.date)
+        stat = _macro_stat(series, own, index)
+        if (
+            series.frequency == MacroFrequency.MONTHLY
+            and index  # 직전 값이 있을 때만 본다
+            and own[index - 1].date != _month_before(own[index].date)
+        ):
+            # 전달 값이 빠져 있다. 두 달 전 값과 견준 것을 한 달의 변화로 적지 않는다
+            stat = replace(stat, change=None)
+        impacts.append(stat)
+    return impacts
+
+
+def macro_event_date(
+    series: MacroSeries, points: list[MacroPoint], event_date: dt.date
+) -> dt.date | None:
+    """이벤트가 가리키는 값의 날짜. 영향 계산과 차트의 점이 함께 쓴다. 없으면 `None`이다.
+
+    `points`는 그 지표의 `macro_points` 결과다.
+    - 일별 지표: 이벤트 날짜 이후(당일 포함)의 첫 값. 그 값이 이벤트 날짜에서
+      `EVENT_VALUE_MAX_DAYS`일 넘게 뒤면 없는 것으로 본다.
+    - 월간 지표: 이벤트 날짜가 속한 달의 직전 달 값(발표가 다룬 달). 월간 값의 날짜는 그달
+      1일이라 12월 10일의 발표가 내놓는 값은 11월 1일 자다.
+    """
+    index = _event_index(series, points, event_date)
+    return None if index is None else points[index].date
+
+
+def _event_index(series: MacroSeries, points: list[MacroPoint], event_date: dt.date) -> int | None:
+    """`macro_event_date`가 가리키는 값의 `points` 안 위치."""
+    monthly = series.frequency == MacroFrequency.MONTHLY
+    target = _month_before(event_date) if monthly else event_date
+    index = bisect_left(points, target, key=lambda point: point.date)
+    if index == len(points):
+        return None
+    gap = (points[index].date - target).days
+    return index if gap <= (0 if monthly else EVENT_VALUE_MAX_DAYS) else None
+
+
+def _month_before(date: dt.date) -> dt.date:
+    """그 날짜가 속한 달의 직전 달 1일."""
+    return (date.replace(day=1) - dt.timedelta(days=1)).replace(day=1)
+
+
+def events_between(
+    session: Session, start: dt.date, end: dt.date, shown_only: bool = True
+) -> list[Event]:
+    """`start`부터 `end`까지(두 날 포함)의 이벤트. 날짜순이다.
+
+    기본은 거시지표 화면에 보이는 것, 곧 켜진 이벤트 가운데 실적 발표가 아닌 것이다.
+    `shown_only`를 끄면 꺼진 것과 실적 발표도 돌려준다(관리 화면).
+    """
+    query = (
+        select(Event).where(Event.date >= start, Event.date <= end).order_by(Event.date, Event.id)
+    )
+    if shown_only:
+        query = query.where(Event.is_active, Event.category != EventCategory.EARNINGS)
+    return list(session.scalars(query))

@@ -1,10 +1,11 @@
-// alpha-desk 차트. 종목 상세에서만 불러온다. Lightweight Charts 5.x 기준이다.
+// alpha-desk 차트. 종목 상세와 거시지표 화면에서 불러온다. Lightweight Charts 5.x 기준이다.
 // 차트를 그릴 자리의 `data-src` 주소에서 JSON을 받아 그린다.
 (function () {
   'use strict';
 
   const WON_PER_EOK = 100000000;
   const DEFAULT_RANGE = 250; // 처음 보여 주는 기간(거래일 수). 기간 버튼의 "1년"과 같다
+  const DEFAULT_YEARS = 1; // 거시지표 차트가 처음 보여 주는 기간(년)
   const BAR_SCALE_WIDTH = 72; // 위아래로 놓인 막대 차트의 날짜가 맞도록 값 축의 너비를 같게 둔다
   const charts = []; // 화면 색을 바꿀 때 다시 칠할 차트 목록
 
@@ -161,6 +162,48 @@
     entry.chart.timeScale().fitContent();
   }
 
+  // 거시지표 카드의 선 차트. payload는 { points, events }다.
+  // 관련 이벤트가 가리키는 값에 점을 찍는다. 돌려주는 함수로 보이는 기간(년)을 바꾼다.
+  function macroChart(element, payload) {
+    const LC = window.LightweightCharts;
+    const points = payload.points;
+    const entry = makeChart(element, 2);
+    // 작은 차트에서는 로고가 선을 가리므로 끄고, 출처는 바닥글에 적는다.
+    entry.chart.applyOptions({ layout: { attributionLogo: false } });
+    const line = entry.chart.addSeries(LC.LineSeries, {
+      lineWidth: 2,
+      priceLineVisible: false,
+      priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+    });
+    line.setData(points);
+    // 점을 찍을 값의 날짜(event.time)는 서버가 정해 준다. 같은 날에 겹치면 한 번만 찍는다.
+    // 날짜는 'YYYY-MM-DD'라 글자 순서가 날짜 순서와 같다.
+    const times = [];
+    payload.events.forEach(function (event) {
+      if (times.indexOf(event.time) < 0) times.push(event.time);
+    });
+    times.sort(); // 점은 오래된 날짜부터 넘겨야 한다
+    const dots = LC.createSeriesMarkers(line, []);
+    const paint = function () {
+      line.applyOptions({ color: cssVar('--accent') });
+      dots.setMarkers(times.map(function (time) {
+        return { time: time, position: 'inBar', shape: 'circle', color: cssVar('--text'), size: 0.6 };
+      }));
+    };
+    paint();
+    entry.painters.push(paint);
+    return function (years) {
+      const last = points[points.length - 1].time;
+      const cutoff = String(Number(last.slice(0, 4)) - years) + last.slice(4);
+      const first = points.find(function (item) { return item.time >= cutoff; });
+      if (first.time === points[0].time) {
+        entry.chart.timeScale().fitContent();
+        return;
+      }
+      entry.chart.timeScale().setVisibleRange({ from: first.time, to: last });
+    };
+  }
+
   // 막대 계열 하나짜리 작은 차트. 0을 기준으로 위아래로 그린다.
   // 여러 개를 위아래로 놓으므로 끌거나 확대하지 못하게 해 날짜가 어긋나지 않게 한다.
   function barChart(element, data, colorVar, showTime) {
@@ -218,9 +261,13 @@
   }
 
   // 자리의 `data-src`에서 데이터를 받아 draw로 그린다. 실패하면 그 자리에 이유를 적는다.
-  async function load(id, draw) {
+  function load(id, draw) {
     const element = document.getElementById(id);
-    if (!element) return; // 이 화면에 없는 차트
+    if (element) loadInto(element, draw); // 없으면 이 화면에 없는 차트
+  }
+
+  // 응답은 줄의 목록이거나, 줄이 `points`에 든 객체(거시지표)다.
+  async function loadInto(element, draw) {
     if (!window.LightweightCharts) {
       showMessage(element, '차트를 불러오지 못했습니다. 인터넷 연결을 확인하세요.');
       return;
@@ -228,14 +275,15 @@
     try {
       const response = await fetch(element.dataset.src);
       if (!response.ok) throw new Error('응답 코드 ' + response.status);
-      const rows = await response.json();
+      const data = await response.json();
+      const rows = Array.isArray(data) ? data : data.points;
       if (!rows.length) {
         showMessage(element, '그릴 데이터가 없습니다.');
         return;
       }
-      draw(element, rows);
+      draw(element, data);
     } catch (error) {
-      console.error('차트를 그리지 못했습니다:', id, error);
+      console.error('차트를 그리지 못했습니다:', element.dataset.src, error);
       showMessage(element, '차트를 그리지 못했습니다: ' + error.message);
     }
   }
@@ -273,4 +321,38 @@
     fold.addEventListener('toggle', drawBars);
     drawBars(); // 데이터가 오기 전에 이미 펼쳐 둔 경우
   });
+
+  // 거시지표 화면: 카드가 화면에 들어올 때 그 차트를 그린다(카드가 여러 개다).
+  // 기간 버튼은 이미 그린 차트와 나중에 그릴 차트 모두에 적용한다.
+  const macroBoxes = document.querySelectorAll('[data-macro]');
+  if (macroBoxes.length) {
+    let years = DEFAULT_YEARS;
+    const setters = [];
+    const drawMacro = function (box) {
+      loadInto(box, function (element, payload) {
+        const setYears = macroChart(element, payload);
+        setYears(years);
+        setters.push(setYears);
+      });
+    };
+    if ('IntersectionObserver' in window) {
+      const observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (item) {
+          if (!item.isIntersecting) return;
+          observer.unobserve(item.target);
+          drawMacro(item.target);
+        });
+      }, { rootMargin: '200px' });
+      macroBoxes.forEach(function (box) { observer.observe(box); });
+    } else {
+      macroBoxes.forEach(drawMacro);
+    }
+    const period = document.getElementById('period');
+    if (period) {
+      segment(period, function (value) {
+        years = Number(value);
+        setters.forEach(function (setYears) { setYears(years); });
+      });
+    }
+  }
 })();

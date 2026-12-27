@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}거시지표{% endblock %}
+{% macro related(event) -%}
+{% for code in event.related or [] %}{{ series_names.get(code, code) }}{% if not loop.last %} · {% endif %}{% else %}-{% endfor %}
+{%- endmacro %}
+{% block content %}
+<div class="page-head">
+  <h1>거시지표</h1>
+  {# 기간 버튼은 모든 차트에 함께 적용한다(chart.js). 값은 보여 줄 햇수다. #}
+  <span class="seg" id="period">
+    <button class="btn small active" type="button" data-value="1">1년</button>
+    <button class="btn small" type="button" data-value="5">5년</button>
+  </span>
+</div>
+
+{% if stats %}
+<div class="cards" id="macro-cards">
+  {% for stat in stats %}
+  {% set series = stat.series %}
+  <section class="card stat" data-code="{{ series.code }}">
+    <div class="name">{{ series.name }}{% if series.frequency == "M" %} <span class="badge">월간</span>{% endif %}</div>
+    {% if stat.value is none %}
+    <div class="value">-</div>
+    <div class="chg flat">자료 없음</div>
+    <div class="meta">{{ series.adapter }}</div>
+    {% else %}
+    <div class="value">{{ stat.value|macro_value }}{% if series.unit != "-" %}<small>{{ series.unit }}{% if series.display == "yoy" %} 전년 대비{% endif %}</small>{% endif %}</div>
+    <div class="chg {{ stat.change|direction }}">{{ stat|macro_change }}</div>
+    <div class="meta">{{ stat.date|month if series.frequency == "M" else stat.date|date }} · {{ series.adapter }}</div>
+    {# 차트는 카드가 화면에 들어올 때 chart.js가 그린다. #}
+    <div class="chart small" data-macro data-src="/api/macro/{{ series.code|urlencode }}"></div>
+    {% endif %}
+  </section>
+  {% endfor %}
+</div>
+{% else %}
+<section class="card"><p class="note">켜진 거시지표가 없습니다</p></section>
+{% endif %}
+
+<div class="grid" style="margin-top: 16px">
+  <section class="card col-8" id="upcoming-events">
+    <h2>다가오는 이벤트 <span class="badge">{{ upcoming_days }}일 이내</span> <a class="more" href="/admin/events">이벤트 관리 →</a></h2>
+    {% if upcoming %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>날짜</th><th></th><th>지역</th><th>분류</th><th>이벤트</th><th>메모</th><th>관련 지표</th></tr></thead>
+        <tbody>
+          {# 제목과 메모는 사용자가 넣거나 외부에서 받은 값이다. 자동 이스케이프에 맡긴다. #}
+          {% for event, days in upcoming %}
+          <tr>
+            <td>{{ event.date|day }}</td>
+            <td><span class="badge{% if days <= 7 %} new{% endif %}">{{ days|days_left }}</span></td>
+            <td class="flat">{{ regions.get(event.region, event.region) }}</td>
+            <td class="flat">{{ categories.get(event.category, event.category) }}</td>
+            <td><span class="star">{% if event.importance == high %}★{% endif %}</span>{{ event.title }}</td>
+            <td class="flat wrap">{{ event.note or "-" }}</td>
+            <td class="flat wrap">{{ related(event) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="note">{{ upcoming_days }}일 안에 예정된 이벤트가 없습니다. 지표 발표일과 만기일은 이벤트 수집이 채우고, 금리 결정일·휴장일·선거는 <a class="badge" href="/admin/events">이벤트 관리</a>에서 직접 등록합니다.</p>
+    {% endif %}
+    <p class="note"><span class="star">★</span>은 핵심 이벤트입니다. 날짜는 그 지역의 현지 날짜입니다.</p>
+  </section>
+
+  <section class="card col-4" id="past-events">
+    <h2>지난 이벤트 <span class="badge">최근 {{ past_days }}일</span> <span class="right">관련 지표가 그날 움직인 폭</span></h2>
+    {% if past %}
+    <ul class="list">
+      {% for event, impacts in past %}
+      <li><time>{{ event.date|day }}</time><span><b>{% if event.importance == high %}<span class="star">★</span>{% endif %}{{ event.title }}</b><br>
+        {%- for impact in impacts %}{{ impact.series.name }} <span class="{{ impact.change|direction }}">{{ impact|macro_change }}</span>{% if not loop.last %} · {% endif %}{% else %}<span class="flat">관련 지표 없음</span>{% endfor -%}
+      </span></li>
+      {% endfor %}
+    </ul>
+    <p class="note">이벤트 날짜 이후(당일 포함) 7일 안의 첫 값을 그 직전 값과 견준 것입니다. 월간 지표는 발표가 다룬 달(이벤트 직전 달)의 값을 그 전달 값과 견줍니다. 위 차트의 점은 관련 이벤트가 가리키는 값입니다.</p>
+    {% else %}
+    <p class="note">최근 {{ past_days }}일 동안 지난 이벤트가 없습니다</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block foot %}{% if stats %} · 차트: TradingView Lightweight Charts™ Copyright (с) 2025 TradingView, Inc. <a href="https://www.tradingview.com/" target="_blank" rel="noopener">https://www.tradingview.com/</a>{% endif %}{% endblock %}
+{% block scripts %}
+{% if stats %}
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js" integrity="sha384-oqMcaI4Wk8y8LxBb5ZeIshGgv++WObZxJFlX2Q4YR6G15wDLNptTLuNelkiGmQzX" crossorigin="anonymous"></script>
+<script src="/static/chart.js"></script>
+{% endif %}
+{% endblock %}
