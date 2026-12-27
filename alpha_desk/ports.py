@@ -4,6 +4,7 @@ import datetime as dt
 from typing import Protocol
 
 from alpha_desk.domain import (
+    Company,
     DailyBar,
     Disclosure,
     Event,
@@ -56,6 +57,10 @@ class DisclosureSource(Protocol):
 
 class FinancialSource(Protocol):
     def financials(self, corp_id: str, start_year: int) -> list[FinancialItem]: ...
+
+
+class CompanySource(Protocol):
+    def company(self, market: Market, code: str) -> Company | None: ...
 
 
 class NewsSource(Protocol):

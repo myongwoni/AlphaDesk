@@ -1,0 +1,54 @@
+{
+ "status": "000",
+ "message": "정상",
+ "page_no": 2,
+ "page_count": 100,
+ "total_count": 10,
+ "total_page": 2,
+ "list": [
+  {
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "stock_code": "005930",
+   "corp_cls": "Y",
+   "report_nm": "임원ㆍ주요주주특정증권등소유상황보고서",
+   "rcept_no": "20261110000320",
+   "flr_nm": "김수진",
+   "rcept_dt": "20261110",
+   "rm": ""
+  },
+  {
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "stock_code": "005930",
+   "corp_cls": "Y",
+   "report_nm": "임원ㆍ주요주주특정증권등소유상황보고서",
+   "rcept_no": "20261110000038",
+   "flr_nm": "김평진",
+   "rcept_dt": "20261110",
+   "rm": ""
+  },
+  {
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "stock_code": "005930",
+   "corp_cls": "Y",
+   "report_nm": "임원ㆍ주요주주특정증권등소유상황보고서",
+   "rcept_no": "20261109000007",
+   "flr_nm": "채교석",
+   "rcept_dt": "20261109",
+   "rm": ""
+  },
+  {
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "stock_code": "005930",
+   "corp_cls": "Y",
+   "report_nm": "임원ㆍ주요주주특정증권등소유상황보고서",
+   "rcept_no": "20261106000440",
+   "flr_nm": "김준성",
+   "rcept_dt": "20261106",
+   "rm": ""
+  }
+ ]
+}

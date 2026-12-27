@@ -2,7 +2,7 @@
 
 import datetime as dt
 
-from sqlalchemy import DateTime, ForeignKey, Index, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
@@ -82,6 +82,44 @@ class InvestorFlowDaily(Base):
     foreign_net: Mapped[int]
     institution_net: Mapped[int]
     individual_net: Mapped[int]
+
+
+class Disclosure(Base):
+    """공시. `source`는 어댑터 이름, `source_id`는 제공자의 접수번호다.
+
+    한 회사에 상장 종목이 둘이면(GOOG와 GOOGL) 같은 공시를 종목마다 저장한다.
+    """
+
+    __tablename__ = "disclosure"
+    __table_args__ = (
+        UniqueConstraint("symbol_id", "source", "source_id"),
+        Index("ix_disclosure_symbol_id_filed_at", "symbol_id", "filed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    symbol_id: Mapped[int] = mapped_column(ForeignKey("symbol.id"))
+    source: Mapped[str]
+    source_id: Mapped[str]
+    title: Mapped[str]
+    form_type: Mapped[str | None]
+    filed_at: Mapped[dt.datetime] = mapped_column(UtcDateTime)
+    url: Mapped[str]
+
+
+class Financial(Base):
+    """분기 재무. 회사의 회계연도 기준이며 `period_end`가 그 기간의 마지막 날이다."""
+
+    __tablename__ = "financial"
+
+    symbol_id: Mapped[int] = mapped_column(ForeignKey("symbol.id"), primary_key=True)
+    fiscal_year: Mapped[int] = mapped_column(primary_key=True)
+    fiscal_period: Mapped[str] = mapped_column(primary_key=True)
+    account: Mapped[str] = mapped_column(primary_key=True)
+    period_end: Mapped[dt.date]
+    # 원화 매출은 수백조 원이어서 32비트 정수를 넘는다
+    value: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str]
+    source: Mapped[str]
 
 
 class Setting(Base):

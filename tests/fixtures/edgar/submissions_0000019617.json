@@ -1,0 +1,68 @@
+{
+ "cik": "0000019617",
+ "entityType": "operating",
+ "name": "JPMORGAN CHASE & CO",
+ "tickers": [
+  "JPM"
+ ],
+ "filings": {
+  "recent": {
+   "accessionNumber": [
+    "0001213900-26-132638",
+    "0001193125-26-497514",
+    "0000019617-26-000424",
+    "0000019617-26-000421",
+    "0000019617-26-000420",
+    "0001628280-26-069523",
+    "0001193125-26-410213",
+    "0002100119-26-000693",
+    "0000102909-26-001711"
+   ],
+   "acceptanceDateTime": [
+    "2026-12-23T22:27:14.000Z",
+    "2026-12-15T21:15:31.000Z",
+    "2026-12-07T21:16:23.000Z",
+    "2026-12-04T17:58:24.000Z",
+    "2026-12-04T17:58:24.000Z",
+    "2026-11-03T21:17:12.000Z",
+    "2026-10-01T15:59:23.000Z",
+    "2026-04-30T15:03:13.000Z",
+    "2026-03-27T14:21:20.000Z"
+   ],
+   "form": [
+    "424B2",
+    "8-K",
+    "8-K",
+    "SCHEDULE 13G/A",
+    "SCHEDULE 13G/A",
+    "10-Q",
+    "SCHEDULE 13D/A",
+    "SCHEDULE 13G",
+    "SCHEDULE 13G/A"
+   ],
+   "primaryDocument": [
+    "ea0316550-01_424b2.htm",
+    "d167159d8k.htm",
+    "jpm-20261207.htm",
+    "xslSCHEDULE_13G_X02/primary_doc.xml",
+    "xslSCHEDULE_13G_X02/primary_doc.xml",
+    "jpm-20260930.htm",
+    "xslSCHEDULE_13D_X02/primary_doc.xml",
+    "xslSCHEDULE_13G_X02/primary_doc.xml",
+    "xslSCHEDULE_13G_X02/primary_doc.xml"
+   ],
+   "primaryDocDescription": [
+    "PRELIMINARY PRICING SUPPLEMENT",
+    "8-K",
+    "8-K",
+    "",
+    "",
+    "10-Q",
+    "",
+    "",
+    ""
+   ]
+  },
+  "files": []
+ }
+}

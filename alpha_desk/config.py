@@ -22,6 +22,8 @@ class Config(BaseSettings):
     # `repr`에 키가 평문으로 나오지 않게 뺀다
     kiwoom_app_key: str | None = Field(default=None, repr=False)
     kiwoom_secret_key: str | None = Field(default=None, repr=False)
+    dart_api_key: str | None = Field(default=None, repr=False)
+    edgar_contact: str | None = Field(default=None, repr=False)  # SEC 요청에 표기할 연락처
 
     @field_validator("db_path", mode="before")
     @classmethod
@@ -31,11 +33,13 @@ class Config(BaseSettings):
             raise ValueError("값이 비어 있습니다")
         return value
 
-    @field_validator("kiwoom_app_key", "kiwoom_secret_key", mode="before")
+    @field_validator(
+        "kiwoom_app_key", "kiwoom_secret_key", "dart_api_key", "edgar_contact", mode="before"
+    )
     @classmethod
     def _empty_key_is_unset(cls, value: object) -> object:
-        # `.env.example`의 빈 값은 키가 없는 것으로 본다
-        return None if isinstance(value, str) and not value.strip() else value
+        # `.env.example`의 빈 값은 키가 없는 것으로 본다. 붙여 넣다 섞인 앞뒤 공백은 뗀다
+        return (value.strip() or None) if isinstance(value, str) else value
 
 
 def load_config(env_file: str | None = ".env") -> Config:

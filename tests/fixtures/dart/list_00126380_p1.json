@@ -1,0 +1,76 @@
+{
+ "status": "000",
+ "message": "정상",
+ "page_no": 1,
+ "page_count": 100,
+ "total_count": 10,
+ "total_page": 2,
+ "list": [
+  {
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "stock_code": "005930",
+   "corp_cls": "Y",
+   "report_nm": "주식등의대량보유상황보고서(일반)",
+   "rcept_no": "20261218000460",
+   "flr_nm": "삼성물산",
+   "rcept_dt": "20261218",
+   "rm": ""
+  },
+  {
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "stock_code": "005930",
+   "corp_cls": "Y",
+   "report_nm": "임원ㆍ주요주주특정증권등소유상황보고서",
+   "rcept_no": "20261215000185",
+   "flr_nm": "임봉근",
+   "rcept_dt": "20261215",
+   "rm": ""
+  },
+  {
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "stock_code": "005930",
+   "corp_cls": "Y",
+   "report_nm": "최대주주등소유주식변동신고서              ",
+   "rcept_no": "20261209800598",
+   "flr_nm": "삼성전자",
+   "rcept_dt": "20261209",
+   "rm": "유"
+  },
+  {
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "stock_code": "005930",
+   "corp_cls": "Y",
+   "report_nm": "타법인주식및출자증권취득결정              ",
+   "rcept_no": "20261209800008",
+   "flr_nm": "삼성전자",
+   "rcept_dt": "20261209",
+   "rm": "유"
+  },
+  {
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "stock_code": "005930",
+   "corp_cls": "Y",
+   "report_nm": "유상증자결정(종속회사의주요경영사항)              ",
+   "rcept_no": "20261209800011",
+   "flr_nm": "삼성전자",
+   "rcept_dt": "20261209",
+   "rm": "유"
+  },
+  {
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "stock_code": "005930",
+   "corp_cls": "Y",
+   "report_nm": "타법인주식및출자증권취득결정(종속회사의주요경영사항)              ",
+   "rcept_no": "20261209800009",
+   "flr_nm": "삼성전자",
+   "rcept_dt": "20261209",
+   "rm": "유"
+  }
+ ]
+}

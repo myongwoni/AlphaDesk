@@ -45,3 +45,37 @@ def test_config_repr_hides_kiwoom_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     shown = f"{config!r} {config}"
     assert "APPKEY-PLAIN" not in shown and "SECRETKEY-PLAIN" not in shown
     assert config.kiwoom_app_key == "APPKEY-PLAIN"  # 값은 그대로 읽힌다
+
+
+def test_load_config_m3_keys_are_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    monkeypatch.delenv("DART_API_KEY", raising=False)
+    monkeypatch.setenv("EDGAR_CONTACT", "")  # `.env.example`을 그대로 복사한 경우
+    config = load_config(env_file=None)
+    assert config.dart_api_key is None and config.edgar_contact is None
+    monkeypatch.setenv("DART_API_KEY", "dart")
+    monkeypatch.setenv("EDGAR_CONTACT", "someone@example.com")
+    config = load_config(env_file=None)
+    assert (config.dart_api_key, config.edgar_contact) == ("dart", "someone@example.com")
+
+
+def test_config_repr_hides_m3_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    monkeypatch.setenv("DART_API_KEY", "DARTKEY-PLAIN")
+    monkeypatch.setenv("EDGAR_CONTACT", "CONTACT-PLAIN")
+    config = load_config(env_file=None)
+    shown = f"{config!r} {config}"
+    assert "DARTKEY-PLAIN" not in shown and "CONTACT-PLAIN" not in shown
+    assert config.dart_api_key == "DARTKEY-PLAIN"  # 값은 그대로 읽힌다
+
+
+def test_load_config_strips_spaces_around_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    monkeypatch.setenv("KIWOOM_APP_KEY", "\tapp ")
+    monkeypatch.setenv("KIWOOM_SECRET_KEY", "   ")  # 공백뿐이면 없는 것으로 본다
+    monkeypatch.setenv("DART_API_KEY", " dart\n")
+    monkeypatch.setenv("EDGAR_CONTACT", "  Tester someone@example.com ")
+    config = load_config(env_file=None)
+    assert (config.kiwoom_app_key, config.kiwoom_secret_key) == ("app", None)
+    assert config.dart_api_key == "dart"
+    assert config.edgar_contact == "Tester someone@example.com"  # 가운데 공백은 그대로다

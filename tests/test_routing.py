@@ -91,3 +91,18 @@ def test_create_app_registers_adapters_without_keys(
     assert "어댑터 kiwoom: 미설정" in caplog.text
     with app.state.session_factory() as session:
         assert routing.route(session, DataKind.DAILY_BARS, Market.KR, SymbolKind.STOCK) == []
+
+
+def test_route_m3_kinds_read_their_settings(
+    monkeypatch: pytest.MonkeyPatch, config: Config, session: Session
+) -> None:
+    _register(monkeypatch, config, FakeAdapter("dart"), FakeAdapter("edgar", available=False))
+    for data_kind in (DataKind.DISCLOSURES, DataKind.FINANCIALS):
+        assert _names(session, data_kind, Market.KR, SymbolKind.STOCK) == ["dart"]
+        assert _names(session, data_kind, Market.US, SymbolKind.STOCK) == []  # 미설정
+
+
+def test_adapter_factories_include_disclosure_adapters(config: Config) -> None:
+    # 만들기만 한다. 키가 없으면 미설정이고 외부를 부르지 않는다
+    names = [factory(config).name for factory in routing.ADAPTER_FACTORIES]
+    assert names == ["kiwoom", "yahoo", "dart", "edgar"]

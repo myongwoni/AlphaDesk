@@ -24,6 +24,8 @@ class DataKind(StrEnum):
 
     DAILY_BARS = "daily_bars"
     INVESTOR_FLOWS = "investor_flows"
+    DISCLOSURES = "disclosures"
+    FINANCIALS = "financials"
 
 
 class RunStatus(StrEnum):
@@ -143,9 +145,18 @@ class Disclosure:
 class FinancialItem:
     fiscal_year: int
     fiscal_period: FiscalPeriod
+    period_end: dt.date
     account: Account
     value: int
     currency: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Company:
+    """종목 코드로 찾은 기업. `identifier`는 DART 고유번호나 SEC CIK다."""
+
+    name: str
+    identifier: str
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
