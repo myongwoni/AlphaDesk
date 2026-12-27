@@ -1,6 +1,8 @@
 from pathlib import Path
 
-from sqlalchemy import text
+from alembic import command
+from alembic.config import Config as AlembicConfig
+from sqlalchemy import Engine, inspect, text
 from sqlalchemy.orm import Session
 
 from alpha_desk.config import Config
@@ -26,3 +28,27 @@ def test_migrate_twice_is_ok(config: Config) -> None:
     migrate(config)
     migrate(config)
     assert config.db_path.exists()
+
+
+def test_revision_0004_downgrades_and_upgrades(config: Config, engine: Engine) -> None:
+    alembic_config = AlembicConfig("alembic.ini")
+    alembic_config.attributes["config"] = config
+
+    def tables() -> set[str]:
+        return set(inspect(engine).get_table_names())
+
+    assert {"disclosure", "financial"} <= tables()
+    command.downgrade(alembic_config, "0003")
+    assert not {"disclosure", "financial"} & tables()
+    assert "investor_flow_daily" in tables()
+    command.upgrade(alembic_config, "head")
+    assert {"disclosure", "financial"} <= tables()
+    indexes = {
+        index["name"]: index["column_names"] for index in inspect(engine).get_indexes("disclosure")
+    }
+    assert indexes["ix_disclosure_symbol_id_filed_at"] == ["symbol_id", "filed_at"]
+    # 고유 키에 종목이 들어 있어 한 회사의 두 종목이 같은 공시를 따로 가진다
+    uniques = [
+        item["column_names"] for item in inspect(engine).get_unique_constraints("disclosure")
+    ]
+    assert uniques == [["symbol_id", "source", "source_id"]]

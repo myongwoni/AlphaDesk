@@ -4,12 +4,25 @@
 """
 
 import datetime as dt
+import logging
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import cast
+from zoneinfo import ZoneInfo
 
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from alpha_desk.config import Config
-from alpha_desk.domain import ErrorKind
+from alpha_desk.domain import AdapterError, ErrorKind, FormatChangedError, Market, SymbolKind
+from alpha_desk.models import Symbol
+from alpha_desk.ports import Adapter, CompanySource
+
+logger = logging.getLogger(__name__)
+
+KST = ZoneInfo("Asia/Seoul")
+# 시장별로 기업 식별자를 두는 `symbol`의 컬럼
+IDENTIFIER_COLUMNS = {Market.KR: "dart_corp_code", Market.US: "sec_cik"}
 
 
 @dataclass(frozen=True)
@@ -62,3 +75,90 @@ def merge_results(*results: JobResult) -> JobResult:
         error_kind=failed[0].error_kind if failed else None,
         raw_response=next((r.raw_response for r in failed if r.raw_response is not None), None),
     )
+
+
+def watch_stock_ids(session: Session, market: Market) -> Sequence[int]:
+    """그 시장의 켜져 있는 관심종목 가운데 주식의 id. 공시와 재무 수집의 대상이다."""
+    return session.scalars(
+        select(Symbol.id)
+        .where(
+            Symbol.market == market,
+            Symbol.kind == SymbolKind.STOCK,
+            Symbol.is_watch & Symbol.is_active,
+        )
+        .order_by(Symbol.id)
+    ).all()
+
+
+def fetch_first[T](
+    label: str,
+    symbol: Symbol,
+    adapters: list[Adapter],
+    used: list[str],
+    call: Callable[[Adapter], T],
+) -> tuple[Adapter, T, FormatChangedError | None]:
+    """어댑터를 순서대로 `call`에 넘겨 처음 응답한 어댑터와 그 결과를 돌려준다. 빈 결과도 응답이다.
+
+    쓴 어댑터 이름은 `used`에 더한다. 앞 어댑터가 낸 형식 변경 오류가 있으면 함께 돌려준다.
+    모두 오류면 그 오류를 낸다(형식 변경 오류를 앞세운다). `label`은 로그에 적을 데이터 이름이다.
+    """
+    error: AdapterError | None = None
+    for index, adapter in enumerate(adapters):
+        used.append(adapter.name)
+        try:
+            result = call(adapter)
+        except AdapterError as exc:
+            if not isinstance(error, FormatChangedError):
+                error = exc
+            if index + 1 < len(adapters):
+                logger.warning(
+                    "%s %s:%s: %s에서 받지 못해 다음 어댑터로 넘어갑니다(%s)",
+                    label,
+                    symbol.market,
+                    symbol.code,
+                    adapter.name,
+                    exc,
+                )
+        else:
+            return adapter, result, error if isinstance(error, FormatChangedError) else None
+    assert error is not None  # 어댑터가 하나 이상이므로 여기까지 왔으면 오류가 있었다
+    raise error
+
+
+def ensure_identifier(session: Session, symbol: Symbol, adapters: list[Adapter]) -> str | None:
+    """종목의 기업 식별자(DART 고유번호, SEC CIK)를 돌려준다. 공시와 재무 수집이 함께 쓴다.
+
+    비어 있으면 어댑터의 `company()`로 찾아 종목에 적는다(이름은 바꾸지 않는다). 커밋은 부르는
+    쪽에서 한다. 찾지 못하면 `None`이다. 어댑터가 오류를 내면 다음 어댑터로 넘어가고, 식별자를
+    얻지 못한 채 끝나면 그 오류를 낸다(형식 변경 오류를 앞세운다).
+    찾는 사이에 다른 곳(관리 화면)에서 식별자를 저장했으면 덮어쓰지 않고 그 값을 돌려준다.
+    """
+    market = Market(symbol.market)
+    column = IDENTIFIER_COLUMNS[market]
+    identifier: str | None = getattr(symbol, column)
+    if identifier:
+        return identifier
+    error: AdapterError | None = None
+    for adapter in adapters:
+        # 공시·재무 연결 설정에 적힌 어댑터는 기업 조회를 구현한다
+        source = cast(CompanySource, adapter)
+        try:
+            company = source.company(market, symbol.code)
+        except AdapterError as exc:
+            logger.warning("기업 조회 %s:%s: %s 실패(%s)", market, symbol.code, adapter.name, exc)
+            if not isinstance(error, FormatChangedError):
+                error = exc
+            continue
+        if company is not None:
+            # 비어 있을 때만 쓴다. 쓴 뒤 다시 읽어 실제로 저장된 값을 돌려준다
+            stored = getattr(Symbol, column)
+            session.execute(
+                update(Symbol)
+                .where(Symbol.id == symbol.id, stored.is_(None) | (stored == ""))
+                .values({column: company.identifier})
+            )
+            session.refresh(symbol)
+            return getattr(symbol, column)
+    if error is not None:
+        raise error
+    return None

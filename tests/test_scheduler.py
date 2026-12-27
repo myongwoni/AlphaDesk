@@ -1,5 +1,6 @@
 import datetime as dt
 import threading
+import time
 
 import pytest
 from sqlalchemy import Engine, select
@@ -21,6 +22,7 @@ from alpha_desk.scheduler import (
     Scheduler,
     cleanup,
     delete_old_runs,
+    every_30_minutes,
     fail_stale_runs,
 )
 
@@ -174,6 +176,190 @@ def test_run_now_without_running_scheduler_runs_inline(
     assert [run.status for run in _runs(session)] == [RunStatus.SUCCESS]
 
 
+class _BlockingJob:
+    """첫 실행은 `release`를 기다리고, 받은 인자를 실행마다 적어 두는 작업 함수."""
+
+    def __init__(self, fail_first: bool = False) -> None:
+        self.started, self.release = threading.Event(), threading.Event()
+        self.calls: list[dict[str, object]] = []
+        self._fail_first = fail_first
+
+    def __call__(self, _: JobContext, **options: object) -> JobResult:
+        self.calls.append(options)
+        if len(self.calls) == 1:
+            self.started.set()
+            self.release.wait(timeout=5)
+            if self._fail_first:
+                raise RuntimeError("터짐")
+        return JobResult()
+
+    def run_first(self, scheduler: Scheduler) -> threading.Thread:
+        """정기 실행처럼 다른 스레드에서 시작해 두고, 실행에 들어가기를 기다린다."""
+        thread = threading.Thread(target=scheduler.run_job, args=("sample",))
+        thread.start()
+        assert self.started.wait(timeout=5)
+        return thread
+
+    def finish(self, thread: threading.Thread) -> None:
+        self.release.set()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+def test_run_now_while_running_runs_once_after_it_ends(
+    context: JobContext, session: Session
+) -> None:
+    job = _BlockingJob()
+    scheduler = _scheduler(context, job)
+    thread = job.run_first(scheduler)
+    try:
+        for _ in range(3):  # 여러 번 요청해도 한 번만 더 실행한다
+            scheduler.run_now("sample")
+        assert len(job.calls) == 1 and len(_runs(session)) == 1
+    finally:
+        job.finish(thread)
+    assert len(job.calls) == 2
+    assert [run.status for run in _runs(session)] == [RunStatus.SUCCESS, RunStatus.SUCCESS]
+    assert scheduler.running_jobs() == [] and scheduler._requests == {}
+    scheduler.run_job("sample")  # 요청이 남아 있지 않아 한 번만 실행한다
+    assert len(job.calls) == 3
+
+
+def test_run_now_while_running_runs_after_a_failed_run(
+    context: JobContext, session: Session
+) -> None:
+    job = _BlockingJob(fail_first=True)
+    scheduler = _scheduler(context, job)
+    thread = job.run_first(scheduler)
+    try:
+        scheduler.run_now("sample")
+    finally:
+        job.finish(thread)
+    assert [run.status for run in _runs(session)] == [RunStatus.FAILED, RunStatus.SUCCESS]
+    assert scheduler._requests == {}
+
+
+def test_run_job_runs_pending_request_when_recording_fails(
+    context: JobContext, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def func(_: JobContext, **options: object) -> JobResult:
+        calls.append(options)
+        if len(calls) == 1:
+            scheduler.run_now("sample", only_new=True)  # 실행 중에 받은 요청
+        return JobResult()
+
+    scheduler = _scheduler(context, func)
+    record_finish = scheduler._record_finish
+
+    def fail_first(*args: object, **values: object) -> None:
+        if len(calls) == 1:
+            raise RuntimeError("이력 기록 실패")
+        record_finish(*args, **values)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(scheduler, "_record_finish", fail_first)
+
+    with pytest.raises(RuntimeError, match="이력 기록 실패"):
+        scheduler.run_job("sample")
+
+    # 첫 실행의 이력 기록이 실패해도 받아 둔 요청은 실행하고, 요청과 잠금을 남기지 않는다
+    assert calls == [{}, {"only_new": True}]
+    assert scheduler._requests == {} and scheduler.running_jobs() == []
+    assert [run.status for run in _runs(session)] == [RunStatus.RUNNING, RunStatus.SUCCESS]
+
+
+def test_run_job_stops_when_recording_keeps_failing(
+    context: JobContext, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def func(_: JobContext, **options: object) -> JobResult:
+        calls.append(options)
+        if len(calls) <= 2:
+            scheduler.run_now("sample")  # 요청으로 시작한 실행 중에도 또 받는다
+        return JobResult()
+
+    def fail(*_args: object, **_values: object) -> None:
+        raise RuntimeError("이력 기록 실패")
+
+    scheduler = _scheduler(context, func)
+    monkeypatch.setattr(scheduler, "_record_finish", fail)
+
+    with pytest.raises(RuntimeError, match="이력 기록 실패"):
+        scheduler.run_job("sample")
+
+    # 요청마다 한 번씩만 실행하고 끝난다. 실패한 실행을 되풀이하지 않는다
+    assert len(calls) == 3
+    assert scheduler._requests == {} and scheduler.running_jobs() == []
+    assert len(_runs(session)) == 3
+
+
+def test_run_now_while_running_keeps_options_and_merges_different_ones(
+    context: JobContext,
+) -> None:
+    job = _BlockingJob()
+    scheduler = _scheduler(context, job)
+    thread = job.run_first(scheduler)
+    try:
+        scheduler.run_now("sample", only_new=True)
+        scheduler.run_now("sample", only_new=True)
+    finally:
+        job.finish(thread)
+    assert job.calls == [{}, {"only_new": True}]
+
+    # 인자가 다른 요청이 겹치면 인자 없는 실행(전체) 한 번으로 합친다
+    job = _BlockingJob()
+    scheduler = _scheduler(context, job)
+    thread = job.run_first(scheduler)
+    try:
+        scheduler.run_now("sample", only_new=True)
+        scheduler.run_now("sample")
+        scheduler.run_now("sample", only_new=True)
+    finally:
+        job.finish(thread)
+    assert job.calls == [{}, {}]
+
+
+def test_shutdown_drops_requests_received_while_running(
+    context: JobContext, session: Session
+) -> None:
+    job = _BlockingJob()
+    scheduler = _scheduler(context, job)
+    thread = job.run_first(scheduler)
+    try:
+        scheduler.run_now("sample")
+        scheduler.shutdown(wait_seconds=0)  # 실행 중인 작업을 기다리다 그만둔다
+        scheduler.run_now("sample")  # 종료를 시작한 뒤의 요청은 받지 않는다
+    finally:
+        job.finish(thread)
+    assert len(job.calls) == 1 and len(_runs(session)) == 1
+    assert scheduler._requests == {}
+
+
+def test_run_now_with_running_scheduler_runs_after_running_job(
+    context: JobContext, session: Session
+) -> None:
+    job = _BlockingJob()
+    scheduler = _scheduler(context, job)
+    _add_run(session, RunStatus.SUCCESS, dt.datetime.now(dt.UTC))  # 놓친 실행이 없게 한다
+    scheduler.start(dt.datetime.now(dt.UTC))
+    try:
+        scheduler.run_now("sample")
+        assert job.started.wait(timeout=5)
+        scheduler.run_now("sample", only_new=True)
+        scheduler.run_now("sample", only_new=True)
+        job.release.set()
+        deadline = time.monotonic() + 5
+        while (len(job.calls) < 2 or scheduler.running_jobs()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        job.release.set()
+        scheduler.shutdown(wait_seconds=5)
+    assert job.calls == [{}, {"only_new": True}]
+    assert [run.status for run in _runs(session)][1:] == [RunStatus.SUCCESS, RunStatus.SUCCESS]
+
+
 def test_cleanup_without_retention_deletes_nothing(context: JobContext, session: Session) -> None:
     _add_run(session, RunStatus.SUCCESS, dt.datetime(2020, 1, 1, tzinfo=dt.UTC))
     assert cleanup(context) == JobResult()
@@ -225,6 +411,70 @@ def test_missed_jobs_weekday_schedule_skips_the_weekend(
     assert scheduler.missed_jobs(dt.datetime(2026, 1, 5, 18, 0, tzinfo=KST)) == ["sample"]
 
 
+def _fire_times(schedule: Schedule, start: dt.datetime, count: int) -> list[str]:
+    """`start` 뒤의 실행 시각 `count`개. 한국시간 `요일 시:분`으로 적는다."""
+    trigger, fired, previous = schedule.trigger(), [], None
+    now = start
+    for _ in range(count):
+        previous = trigger.get_next_fire_time(previous, now)
+        assert previous is not None
+        fired.append(f"{previous.astimezone(KST):%a %H:%M}")
+        now = previous + dt.timedelta(seconds=1)
+    return fired
+
+
+def test_schedule_single_time_keeps_label_and_trigger() -> None:
+    schedule = Schedule(dt.time(18, 0), "mon-fri")
+    assert schedule.times == (dt.time(18, 0),)
+    assert schedule.label() == "mon-fri 18:00"
+    assert DAILY_4AM.label() == "매일 04:00"
+    # 2026-01-02는 금요일이다
+    start = dt.datetime(2026, 1, 2, 12, 0, tzinfo=KST)
+    assert _fire_times(schedule, start, 2) == ["Fri 18:00", "Mon 18:00"]
+
+
+def test_schedule_several_times_fire_at_each_time() -> None:
+    schedule = Schedule((dt.time(19, 0), dt.time(7, 0), dt.time(23, 0)))  # 순서는 상관없다
+    assert schedule.times == (dt.time(7, 0), dt.time(19, 0), dt.time(23, 0))
+    assert schedule.label() == "매일 07:00, 19:00, 23:00"
+    start = dt.datetime(2026, 1, 2, 12, 0, tzinfo=KST)
+    assert _fire_times(schedule, start, 4) == ["Fri 19:00", "Fri 23:00", "Sat 07:00", "Sat 19:00"]
+
+
+def test_schedule_half_hourly_weekdays_stops_at_last_time() -> None:
+    schedule = Schedule(every_30_minutes(7, 20), "mon-fri")
+    assert len(schedule.times) == 27
+    assert (schedule.times[0], schedule.times[-1]) == (dt.time(7, 0), dt.time(20, 0))
+    assert schedule.label() == "mon-fri 07:00~20:00 30분 간격"
+    start = dt.datetime(2026, 1, 2, 19, 10, tzinfo=KST)  # 금요일
+    # 20:30은 없다. 주말을 건너 월요일 07:00으로 간다
+    assert _fire_times(schedule, start, 4) == ["Fri 19:30", "Fri 20:00", "Mon 07:00", "Mon 07:30"]
+
+
+def test_missed_jobs_frequent_schedule_is_listed_once(
+    context: JobContext, session: Session
+) -> None:
+    calls: list[str] = []
+
+    def func(_: JobContext) -> JobResult:
+        calls.append("run")
+        return JobResult()
+
+    job = Job("sample", "시험 작업", func, Schedule(every_30_minutes(7, 20), "mon-fri"))
+    scheduler = Scheduler(context, [job])
+    _add_run(session, RunStatus.SUCCESS, dt.datetime(2026, 1, 2, 9, 0, 5, tzinfo=KST))  # 금요일
+    assert scheduler.missed_jobs(dt.datetime(2026, 1, 2, 9, 29, tzinfo=KST)) == []
+    # 예정 시각을 여러 번(금요일 9:30~20:00, 월요일 아침) 놓쳐도 한 번만 꼽는다
+    now = dt.datetime(2026, 1, 5, 8, 10, tzinfo=KST)
+    assert scheduler.missed_jobs(now) == ["sample"]
+    for name in scheduler.missed_jobs(now):
+        scheduler.run_now(name)
+    assert calls == ["run"]
+    # 금요일 20:00에 성공했으면 주말에는 놓친 것이 없다
+    _add_run(session, RunStatus.SUCCESS, dt.datetime(2026, 1, 9, 20, 0, 5, tzinfo=KST))
+    assert scheduler.missed_jobs(dt.datetime(2026, 1, 11, 12, 0, tzinfo=KST)) == []
+
+
 def test_fail_stale_runs_marks_running_as_failed(session: Session) -> None:
     started = dt.datetime(2026, 1, 2, tzinfo=dt.UTC)
     _add_run(session, RunStatus.RUNNING, started)
@@ -246,6 +496,13 @@ def test_job_table_has_collect_jobs_and_daily_cleanup() -> None:
     assert [(job.name, job.label, job.schedule) for job in JOBS] == [
         ("collect_kr", "국내 수집", Schedule(dt.time(18, 0), "mon-fri")),
         ("collect_us", "미국 수집", Schedule(dt.time(7, 30), "tue-sat")),
+        ("disclosures_kr", "국내 공시", Schedule(every_30_minutes(7, 20), "mon-fri")),
+        (
+            "disclosures_us",
+            "미국 공시",
+            Schedule((dt.time(7, 0), dt.time(19, 0), dt.time(23, 0))),
+        ),
+        ("financials", "재무", Schedule(dt.time(9, 0), "sat")),
         ("cleanup", "수집 이력 정리", DAILY_4AM),
     ]
 

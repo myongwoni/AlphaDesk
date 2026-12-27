@@ -21,9 +21,17 @@ TEMPLATES = Jinja2Templates(directory=WEB_DIR / "templates")
 TEMPLATES.env.globals["version"] = __version__
 
 
+def format_date(value: dt.date | None) -> str:
+    """날짜를 `26/12/24`로 적는다. 화면의 날짜 모양은 여기서만 정한다."""
+    return "-" if value is None else f"{value:%y/%m/%d}"
+
+
 def format_kst(value: dt.datetime | None) -> str:
-    """UTC 시각을 한국시간 `월-일 시:분`으로 적는다."""
-    return "-" if value is None else f"{value.astimezone(KST):%m-%d %H:%M}"
+    """UTC 시각을 한국시간 `26/12/24 18:04`로 적는다."""
+    if value is None:
+        return "-"
+    local = value.astimezone(KST)
+    return f"{format_date(local)} {local:%H:%M}"
 
 
 def format_duration(run: CollectRun) -> str:
@@ -36,11 +44,14 @@ def format_duration(run: CollectRun) -> str:
 
 WEEKDAYS = "월화수목금토일"
 WON_PER_EOK = 100_000_000
+MILLION = 1_000_000
+# 실적 표의 금액 단위. 원화는 억 원, 달러는 백만 달러다
+AMOUNT_UNITS = {"KRW": "억 원", "USD": "백만 달러"}
 
 
 def format_day(value: dt.date | None) -> str:
-    """날짜를 `2026-12-24 (목)`처럼 요일과 함께 적는다."""
-    return "-" if value is None else f"{value:%Y-%m-%d} ({WEEKDAYS[value.weekday()]})"
+    """날짜를 `26/12/24 (목)`처럼 요일과 함께 적는다."""
+    return "-" if value is None else f"{format_date(value)} ({WEEKDAYS[value.weekday()]})"
 
 
 def price_precision(symbol: Symbol) -> int:
@@ -49,8 +60,12 @@ def price_precision(symbol: Symbol) -> int:
 
 
 def round_half_up(value: float, digits: int = 0) -> Decimal:
-    """표시용 반올림. 파이썬의 짝수 반올림과 달리 0.5를 0에서 먼 쪽으로 올린다(사사오입)."""
-    return Decimal(str(value)).quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)
+    """표시용 반올림. 파이썬의 짝수 반올림과 달리 0.5를 0에서 먼 쪽으로 올린다(사사오입).
+
+    반올림한 값이 0이면 부호를 뗀다(`-0.00`으로 적지 않는다).
+    """
+    rounded = Decimal(str(value)).quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)
+    return rounded if rounded else abs(rounded)
 
 
 def to_eok(value: int) -> int:
@@ -129,6 +144,55 @@ def change_direction(quote: queries.Quote) -> str:
     return direction(quote.change, price_precision(quote.symbol))
 
 
+def format_multiple(value: float | None) -> str:
+    """PER, PBR. `14.20배`처럼 소수 둘째 자리까지 쓴다."""
+    return "-" if value is None else f"{round_half_up(value, 2):,.2f}배"
+
+
+def format_percent(value: float | None) -> str:
+    """ROE처럼 변화가 아닌 비율(%). 양수에 부호를 붙이지 않고 소수 둘째 자리까지 쓴다."""
+    return "-" if value is None else f"{round_half_up(value, 2):,.2f}%"
+
+
+def to_amount_unit(value: int, currency: str | None) -> int:
+    """재무 금액을 표의 단위로 반올림한다. 원화는 억, 그 밖의 통화는 백만이다."""
+    unit = WON_PER_EOK if currency == "KRW" else MILLION
+    return int((Decimal(value) / unit).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def format_amount(value: int | None, currency: str | None) -> str:
+    """재무 금액. 쉼표를 넣은 정수이며 음수에만 부호를 붙인다. 단위는 구역 제목에 적는다."""
+    return "-" if value is None else f"{to_amount_unit(value, currency):,}"
+
+
+def amount_negative(value: int | None, currency: str | None) -> bool:
+    """재무 금액을 적자 색으로 칠할지. 글자와 어긋나지 않도록 표에 적는 값으로 정한다."""
+    return value is not None and to_amount_unit(value, currency) < 0
+
+
+def amount_unit(currency: str | None) -> str:
+    """실적 표의 금액 단위 이름."""
+    return AMOUNT_UNITS.get(currency or "", f"백만 {currency}")
+
+
+def format_kst_date(value: dt.datetime | None) -> str:
+    """UTC 시각을 한국시간의 날짜 `26/12/24`로 적는다."""
+    return "-" if value is None else format_date(value.astimezone(KST))
+
+
+def is_http_url(value: str | None) -> bool:
+    """링크로 걸어도 되는 주소인지. 외부에서 받은 주소는 `http`, `https`만 링크로 만든다."""
+    return (value or "").lower().startswith(("http://", "https://"))
+
+
+TEMPLATES.env.filters["multiple"] = format_multiple
+TEMPLATES.env.filters["percent"] = format_percent
+TEMPLATES.env.filters["amount"] = format_amount
+TEMPLATES.env.filters["amount_negative"] = amount_negative
+TEMPLATES.env.filters["amount_unit"] = amount_unit
+TEMPLATES.env.filters["date"] = format_date
+TEMPLATES.env.filters["kst_date"] = format_kst_date
+TEMPLATES.env.tests["http_url"] = is_http_url
 TEMPLATES.env.filters["kst"] = format_kst
 TEMPLATES.env.filters["duration"] = format_duration
 TEMPLATES.env.filters["day"] = format_day
@@ -149,6 +213,11 @@ def get_session(request: Request) -> Iterator[Session]:
     """요청 하나 동안 쓰는 세션."""
     with request.app.state.session_factory() as session:
         yield session
+
+
+def current_time() -> dt.datetime:
+    """지금 시각(UTC). 시각에 따라 달라지는 화면이 의존성으로 받아 테스트에서 고정한다."""
+    return dt.datetime.now(dt.UTC)
 
 
 def render(

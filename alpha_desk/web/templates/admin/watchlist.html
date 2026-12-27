@@ -21,13 +21,20 @@
           {% endfor %}
         </select>
       </label>
+      <label class="field">종류
+        <select name="kind">
+          {% for value, label in kinds.items() %}
+          <option value="{{ value }}"{% if form.kind == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
       <label class="field">코드<input type="text" name="code" value="{{ form.code }}" placeholder="예: 000010" size="12"></label>
-      <label class="field">이름<input type="text" name="name" value="{{ form.name }}" placeholder="종목 이름" size="18"></label>
+      <label class="field">이름<input type="text" name="name" value="{{ form.name }}" placeholder="비우면 코드로 찾음" size="18"></label>
       <button class="btn primary" type="submit">등록</button>
     </form>
-    <p class="note">등록하면 과거 5년 치 일봉을 받기 시작합니다.</p>
+    <p class="note">등록하면 과거 5년 치 일봉을 받기 시작합니다. 이름을 비워 두면 종목 코드로 찾아 채웁니다. ETF는 일봉만 받으며 대개 이름을 직접 넣어야 합니다.</p>
     {% for field, reason in errors.items() %}
-    <p class="error-box">{{ {"market": "시장", "code": "코드", "name": "이름"}[field] }}: {{ reason }}</p>
+    <p class="error-box">{{ {"market": "시장", "kind": "종류", "code": "코드", "name": "이름", "identifier": "공시 식별자"}[field] }}: {{ reason }}</p>
     {% endfor %}
   </section>
 
@@ -41,12 +48,19 @@
           {% for symbol in symbols %}
           {% set off = " class=\"flat\""|safe if not symbol.is_active else "" %}
           {% set load = load_states[symbol.id] %}
+          {# 틀려서 저장하지 않은 값은 그 행에 그대로 남긴다 #}
+          {% set identifier = form.identifier if form.symbol_id == symbol.id|string else symbol[identifier_columns[symbol.market]] or "" %}
           <tr>
             <td>{{ markets[symbol.market] }}</td>
-            <td{{ off }}>{{ symbol.name }}<span class="sub">{{ symbol.code }}</span></td>
+            <td{{ off }}>{{ symbol.name }}<span class="sub">{{ symbol.code }}{% if symbol.kind in kinds and symbol.kind != "stock" %} · {{ kinds[symbol.kind] }}{% endif %}</span></td>
             <td{{ off if symbol.price_source else " class=\"flat\""|safe }}>{{ symbol.price_source or "-" }}</td>
-            <td><span class="badge {{ load_badges[load.status][1] }}">{{ load_badges[load.status][0] }}</span>{% if load.last_date %}<span class="sub">~ {{ load.last_date }}</span>{% endif %}</td>
-            <td class="flat">-</td>
+            <td><span class="badge {{ load_badges[load.status][1] }}">{{ load_badges[load.status][0] }}</span>{% if load.last_date %}<span class="sub">~ {{ load.last_date|date }}</span>{% endif %}</td>
+            <td>
+              <form method="post" action="/admin/watchlist/{{ symbol.id }}/identifier">
+                <input type="text" name="identifier" value="{{ identifier }}" placeholder="-" size="10" maxlength="10" inputmode="numeric" aria-label="{{ symbol.name }} {{ "DART 고유번호" if symbol.market == "KR" else "SEC CIK" }}" title="{{ "DART 고유번호(숫자 8자리)" if symbol.market == "KR" else "SEC CIK(숫자 1~10자리)" }}">
+                <button class="btn small" type="submit">저장</button>
+              </form>
+            </td>
             <td{{ off }}>{{ "켜짐" if symbol.is_active else "꺼짐" }}</td>
             <td class="num">
               <form method="post" action="/admin/watchlist/{{ symbol.id }}/toggle">
@@ -58,7 +72,7 @@
         </tbody>
       </table>
     </div>
-    <p class="note">종목은 지우지 않고 끈다. 꺼도 수집한 데이터는 남는다.</p>
+    <p class="note">종목은 지우지 않고 끈다. 꺼도 수집한 데이터는 남는다. 공시 식별자(국장은 DART 고유번호, 미장은 SEC CIK)는 수집할 때 채워지며, 찾지 못하면 직접 넣는다.</p>
     {% else %}
     <p class="note">등록한 관심종목이 없습니다. 위에서 시장, 코드, 이름을 넣어 등록하세요.</p>
     {% endif %}

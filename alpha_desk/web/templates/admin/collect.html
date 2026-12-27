@@ -65,10 +65,24 @@
   <section class="card col-12">
     <h2>수집 이력 <span class="badge">최근 100건</span>
       <span class="right">
-        {% if failed_only %}<a class="badge fail" href="/admin/collect">실패만 보는 중 · 전체 보기</a>
-        {% else %}<a class="badge" href="/admin/collect?failed=1">실패만 보기</a>{% endif %}
+        {# 실패만 보기와 작업 선택은 서로의 값을 지키며 바뀐다 #}
+        {% set job_query = "job=" ~ selected_job|urlencode if selected_job else "" %}
+        {% if failed_only %}<a class="badge fail" href="/admin/collect{{ "?" ~ job_query if job_query }}">실패만 보는 중 · 전체 보기</a>
+        {% else %}<a class="badge" href="/admin/collect?failed=1{{ "&" ~ job_query if job_query }}">실패만 보기</a>{% endif %}
       </span>
     </h2>
+    <form class="form-row" method="get" action="/admin/collect">
+      {% if failed_only %}<input type="hidden" name="failed" value="1">{% endif %}
+      <label class="field">작업
+        <select name="job">
+          <option value="">전체</option>
+          {% for job in jobs %}
+          <option value="{{ job.name }}"{% if job.name == selected_job %} selected{% endif %}>{{ job.label }} ({{ job.name }})</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="btn" type="submit">보기</button>
+    </form>
     {% if runs %}
     <div class="table-wrap">
       <table class="data">
@@ -112,13 +126,14 @@
   const BADGES = {{ badges|tojson }};
   const note = document.getElementById('refresh-note');
   const clock = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+    timeZone: 'Asia/Seoul', year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
   });
 
+  // 서버가 그린 칸(`kst` 필터)과 같은 `26/12/24 18:04` 모양으로 적는다.
   function formatTime(iso) {
     const parts = {};
     clock.formatToParts(new Date(iso)).forEach(function (part) { parts[part.type] = part.value; });
-    return parts.month + '-' + parts.day + ' ' + parts.hour + ':' + parts.minute;
+    return parts.year + '/' + parts.month + '/' + parts.day + ' ' + parts.hour + ':' + parts.minute;
   }
 
   function paint(job, running) {

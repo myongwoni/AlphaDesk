@@ -6,6 +6,8 @@ from collections.abc import Callable
 from sqlalchemy.orm import Session
 
 from alpha_desk import settings
+from alpha_desk.adapters.dart import DartAdapter
+from alpha_desk.adapters.edgar import EdgarAdapter
 from alpha_desk.adapters.kiwoom import KiwoomAdapter
 from alpha_desk.adapters.yahoo import YahooAdapter
 from alpha_desk.config import Config
@@ -15,7 +17,12 @@ from alpha_desk.ports import Adapter
 logger = logging.getLogger(__name__)
 
 # 어댑터를 만드는 함수(보통 어댑터 클래스). 어댑터를 추가할 때 여기에 한 줄을 더한다
-ADAPTER_FACTORIES: list[Callable[[Config], Adapter]] = [KiwoomAdapter, YahooAdapter]
+ADAPTER_FACTORIES: list[Callable[[Config], Adapter]] = [
+    KiwoomAdapter,
+    YahooAdapter,
+    DartAdapter,
+    EdgarAdapter,
+]
 
 _adapters: dict[str, Adapter] = {}
 

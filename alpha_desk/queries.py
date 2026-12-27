@@ -7,8 +7,15 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from alpha_desk.domain import LoadStatus, Market, RunStatus, SymbolKind
-from alpha_desk.models import CollectRun, InvestorFlowDaily, PriceDaily, Symbol
+from alpha_desk.domain import Account, FiscalPeriod, LoadStatus, Market, RunStatus, SymbolKind
+from alpha_desk.models import (
+    CollectRun,
+    Disclosure,
+    Financial,
+    InvestorFlowDaily,
+    PriceDaily,
+    Symbol,
+)
 
 # 시장별 수집 작업의 이름. 작업 표(`scheduler.JOBS`)의 이름과 같다
 COLLECT_JOBS = {Market.KR: "collect_kr", Market.US: "collect_us"}
@@ -19,6 +26,22 @@ VOLUME_AVERAGE_DAYS = 20
 RETURN_DAYS = 20
 # 종목 상세의 수급 추이에 쓰는 거래일 수
 FLOW_DAYS = 60
+# 종목 상세의 실적 표에 싣는 기간 수와 공시 목록의 건수
+EARNINGS_PERIODS = 8
+DISCLOSURE_LIMIT = 20
+# 대시보드의 최근 공시 구역에 싣는 건수
+DASHBOARD_DISCLOSURE_LIMIT = 10
+# 투자 지표의 순이익 합에 쓰는 분기 수
+TRAILING_QUARTERS = 4
+# 연속한 네 분기의 첫 기말일과 마지막 기말일은 아홉 달쯤 떨어져 있다(273~276일).
+# 이 범위를 벗어나면 빠진 분기가 있거나 결산월이 바뀐 것이어서 1년 치 합이 아니다
+TRAILING_SPAN_DAYS = (240, 300)
+# 가장 최근 분기의 기말일이 기준일에서 이보다 멀면 오래된 재무여서 투자 지표를 내지 않는다
+STALE_FINANCIAL_DAYS = 200
+# 주식 수는 이보다 오래되면 쓰지 않는다. 국내는 2·4분기에만 있어 여섯 달 전 값은 정상이다
+STALE_SHARES_DAYS = 366
+# 실적 표에 싣는 손익 항목
+INCOME_ACCOUNTS = (Account.REVENUE, Account.OPERATING_INCOME, Account.NET_INCOME)
 
 
 @dataclass(frozen=True)
@@ -43,6 +66,36 @@ class Quote:
     return_20d: float | None = None  # 20거래일 전 종가 대비 수익률(%)
     foreign_net: int | None = None  # 최신 일봉과 같은 날짜의 순매수(원)
     institution_net: int | None = None
+
+
+@dataclass(frozen=True)
+class Valuation:
+    """투자 지표. 저장하지 않고 재무 값과 종가로 계산하며, 계산할 수 없는 값은 `None`이다."""
+
+    per: float | None = None  # 배
+    pbr: float | None = None  # 배
+    roe: float | None = None  # %
+
+
+@dataclass(frozen=True)
+class EarningsRow:
+    """실적 표의 한 줄. 분기(`Q1`~`Q4`)나 연간(`FY`)의 손익이며 없는 항목은 `None`이다."""
+
+    fiscal_year: int
+    fiscal_period: str
+    period_end: dt.date
+    revenue: int | None = None
+    operating_income: int | None = None
+    net_income: int | None = None
+
+
+@dataclass(frozen=True)
+class Earnings:
+    """실적 표. 줄은 최근 것부터이고, 자료가 없으면 줄이 없고 통화도 없다."""
+
+    rows: list[EarningsRow]
+    currency: str | None = None
+    annual: bool = False  # 분기 줄이 하나도 없어 연간 줄을 실은 경우
 
 
 def watchlist(session: Session, market: Market) -> list[Symbol]:
@@ -92,11 +145,15 @@ def last_runs(session: Session, jobs: Iterable[str]) -> dict[str, CollectRun]:
     return {run.job: run for run in runs}
 
 
-def recent_runs(session: Session, limit: int = 100, failed_only: bool = False) -> list[CollectRun]:
-    """수집 이력을 최근 것부터 돌려준다."""
+def recent_runs(
+    session: Session, limit: int = 100, failed_only: bool = False, job: str | None = None
+) -> list[CollectRun]:
+    """수집 이력을 최근 것부터 돌려준다. `job`을 주면 그 작업의 이력만 본다."""
     query = select(CollectRun).order_by(CollectRun.id.desc()).limit(limit)
     if failed_only:
         query = query.where(CollectRun.status == RunStatus.FAILED)
+    if job:
+        query = query.where(CollectRun.job == job)
     return list(session.scalars(query))
 
 
@@ -263,3 +320,144 @@ def _quote(symbol: Symbol, bars: list[PriceDaily], flow: InvestorFlowDaily | Non
         foreign_net=None if flow is None else flow.foreign_net,
         institution_net=None if flow is None else flow.institution_net,
     )
+
+
+def valuation(session: Session, symbol: Symbol, close: float | None, as_of: dt.date) -> Valuation:
+    """종목 하나의 PER, PBR, ROE. `close`는 최신 종가다(`Quote.close`).
+
+    `as_of`는 기준일이다(최신 일봉의 날짜, 일봉이 없으면 현재 한국 날짜).
+    순이익은 기말일이 가장 늦은 분기 네 개의 합, 자본과 주식 수는 기말일이 가장 늦은 값이다.
+    네 분기가 다 없거나 연속하지 않으면, 재무의 통화가 종목의 통화와 다르면, 가장 최근 분기가
+    기준일에서 `STALE_FINANCIAL_DAYS`보다 멀면 계산하지 않는다.
+    """
+    quarters = _latest_financials(session, symbol.id, Account.NET_INCOME, TRAILING_QUARTERS)
+    equity = _latest_financials(session, symbol.id, Account.EQUITY, 1)
+    shares = _latest_financials(session, symbol.id, Account.SHARES, 1)
+    if len(quarters) < TRAILING_QUARTERS or not equity:
+        return Valuation()
+    if any(row.currency != symbol.currency for row in [*quarters, *equity, *shares]):
+        return Valuation()
+    low, high = TRAILING_SPAN_DAYS
+    if not low <= (quarters[0].period_end - quarters[-1].period_end).days <= high:
+        return Valuation()
+    if abs((as_of - quarters[0].period_end).days) > STALE_FINANCIAL_DAYS:
+        return Valuation()
+    net_income = sum(row.value for row in quarters)
+    # 자본은 순이익의 가장 최근 분기와 같은 기말일의 값만 쓴다. 다른 분기 것이면 PBR, ROE를 비운다
+    book = equity[0].value if equity[0].period_end == quarters[0].period_end else None
+    # 주식 수의 기말일은 자본과 달라도 된다(국내 1·3분기에는 주식 수가 없다)
+    cap = None
+    if close is not None and shares:
+        fresh = (as_of - shares[0].period_end).days <= STALE_SHARES_DAYS
+        cap = close * shares[0].value if fresh else None
+    if cap is not None and cap <= 0:
+        cap = None  # 종가나 주식 수가 0 이하이면 시가총액이 아니다
+    return Valuation(
+        per=cap / net_income if cap is not None and net_income > 0 else None,
+        pbr=cap / book if cap is not None and book is not None and book > 0 else None,
+        roe=net_income / book * 100 if book is not None and book > 0 else None,
+    )
+
+
+def _latest_financials(
+    session: Session, symbol_id: int, account: Account, limit: int
+) -> list[Financial]:
+    """그 항목의 분기 값을 기말일이 늦은 것부터 `limit`개. 연간(`FY`) 행은 쓰지 않는다."""
+    return list(
+        session.scalars(
+            select(Financial)
+            .where(
+                Financial.symbol_id == symbol_id,
+                Financial.account == account,
+                Financial.fiscal_period != FiscalPeriod.FY,
+            )
+            .order_by(Financial.period_end.desc(), Financial.fiscal_year.desc())
+            .limit(limit)
+        )
+    )
+
+
+def earnings(session: Session, symbol_id: int, limit: int = EARNINGS_PERIODS) -> Earnings:
+    """종목 하나의 최근 실적 `limit`개 기간(매출, 영업이익, 순이익). 최근 것부터다.
+
+    분기 행을 쓰고, 분기 행이 하나도 없을 때만 연간(`FY`) 행을 쓴다.
+    단위는 가장 최근 행의 통화로 정하고, 통화가 그와 다른 행의 금액은 비운다.
+    """
+    rows = list(
+        session.scalars(
+            select(Financial).where(
+                Financial.symbol_id == symbol_id, Financial.account.in_(INCOME_ACCOUNTS)
+            )
+        )
+    )
+    quarterly = [row for row in rows if row.fiscal_period != FiscalPeriod.FY]
+    chosen = quarterly or rows
+    if not chosen:
+        return Earnings(rows=[])
+    currency = max(chosen, key=lambda row: row.period_end).currency
+    periods: dict[tuple[dt.date, int, str], dict[str, int]] = {}
+    for row in chosen:
+        key = (row.period_end, row.fiscal_year, row.fiscal_period)
+        values = periods.setdefault(key, {})
+        if row.currency == currency:
+            values[row.account] = row.value
+    latest = sorted(periods, reverse=True)[:limit]
+    return Earnings(
+        rows=[
+            EarningsRow(
+                fiscal_year=year,
+                fiscal_period=period,
+                period_end=period_end,
+                revenue=periods[period_end, year, period].get(Account.REVENUE),
+                operating_income=periods[period_end, year, period].get(Account.OPERATING_INCOME),
+                net_income=periods[period_end, year, period].get(Account.NET_INCOME),
+            )
+            for period_end, year, period in latest
+        ],
+        currency=currency,
+        annual=not quarterly,
+    )
+
+
+def recent_disclosures(
+    session: Session, symbol_id: int, limit: int = DISCLOSURE_LIMIT
+) -> list[Disclosure]:
+    """종목 하나의 최근 공시 `limit`건. 접수 시각이 늦은 것부터다."""
+    return list(
+        session.scalars(
+            select(Disclosure)
+            .where(Disclosure.symbol_id == symbol_id)
+            .order_by(Disclosure.filed_at.desc(), Disclosure.id.desc())
+            .limit(limit)
+        )
+    )
+
+
+def market_disclosures(
+    session: Session, market: Market, limit: int = DASHBOARD_DISCLOSURE_LIMIT
+) -> list[tuple[Disclosure, Symbol]]:
+    """그 시장의 켜져 있는 관심종목의 최근 공시 `limit`건과 그 종목. 접수 시각이 늦은 것부터다."""
+    rows = session.execute(
+        select(Disclosure, Symbol)
+        .join(Symbol, Symbol.id == Disclosure.symbol_id)
+        .where(Symbol.market == market, Symbol.is_watch, Symbol.is_active)
+        .order_by(Disclosure.filed_at.desc(), Disclosure.id.desc())
+        .limit(limit)
+    )
+    return [(disclosure, symbol) for disclosure, symbol in rows]
+
+
+def disclosure_counts(
+    session: Session, symbol_ids: Collection[int], start: dt.datetime, end: dt.datetime
+) -> dict[int, int]:
+    """종목별로 `start` 이상 `end` 미만에 접수된 공시의 수. 공시가 없는 종목은 빠진다."""
+    rows = session.execute(
+        select(Disclosure.symbol_id, func.count())
+        .where(
+            Disclosure.symbol_id.in_(symbol_ids),
+            Disclosure.filed_at >= start,
+            Disclosure.filed_at < end,
+        )
+        .group_by(Disclosure.symbol_id)
+    )
+    return {symbol_id: count for symbol_id, count in rows}

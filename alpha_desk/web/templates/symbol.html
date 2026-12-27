@@ -17,9 +17,9 @@
   <section class="card col-8">
     <h2>요약</h2>
     <div class="kv">
-      <div><span>PER</span><b>-</b></div>
-      <div><span>PBR</span><b>-</b></div>
-      <div><span>ROE</span><b>-</b></div>
+      <div><span>PER</span><b>{{ valuation.per|multiple }}</b></div>
+      <div><span>PBR</span><b>{{ valuation.pbr|multiple }}</b></div>
+      <div><span>ROE</span><b>{{ valuation.roe|percent }}</b></div>
       <div><span>거래량</span><b>{{ quote.volume|volume }}</b></div>
       <div><span>거래량 (20일 평균 대비)</span><b>{{ quote.volume_ratio|ratio }}</b></div>
       <div><span>20일 수익률</span><b class="{{ quote.return_20d|direction }}">{{ quote.return_20d|pct }}</b></div>
@@ -63,6 +63,47 @@
     {% else %}
     <h2>수급</h2>
     <p class="note">수급 데이터가 없습니다. 수급은 국내 관심종목(주식)만 받으며, 수집 작업이 끝나면 쌓입니다. <a class="badge" href="/admin/collect">수집 상태 확인</a></p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if show_company %}
+  <section class="card col-6" id="earnings">
+    {% if earnings.rows %}
+    <h2>실적 <span class="right">{{ "연간" if earnings.annual else "분기" }} · {{ earnings.currency|amount_unit }}</span></h2>
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>{{ "연도" if earnings.annual else "분기" }}</th><th class="num">매출</th><th class="num">영업이익</th><th class="num">순이익</th></tr></thead>
+        <tbody>
+          {% for row in earnings.rows %}
+          <tr>
+            <td>FY{{ row.fiscal_year }}{% if not earnings.annual %} {{ row.fiscal_period }}{% endif %}<span class="sub">{{ row.period_end|date }}</span></td>
+            {% for value in (row.revenue, row.operating_income, row.net_income) %}
+            <td class="num{% if value|amount_negative(earnings.currency) %} down{% endif %}">{{ value|amount(earnings.currency) }}</td>
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <h2>실적</h2>
+    <p class="note">아직 수집된 자료가 없습니다</p>
+    {% endif %}
+  </section>
+
+  <section class="card col-6" id="disclosures">
+    {% if disclosures %}
+    <h2>공시 <span class="right">최근 {{ disclosures|length }}건</span></h2>
+    <ul class="list">
+      {# 제목과 주소는 외부에서 받은 값이다. 자동 이스케이프에 맡기고 http(s) 주소만 링크로 만든다. #}
+      {% for item in disclosures %}
+      <li><time>{{ item.filed_at|kst_date }}</time>{% if item.url is http_url %}<a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>{% else %}<span>{{ item.title }}</span>{% endif %}{% if show_form %}<span class="meta">{{ item.form_type or "-" }}</span>{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <h2>공시</h2>
+    <p class="note">아직 수집된 자료가 없습니다</p>
     {% endif %}
   </section>
   {% endif %}

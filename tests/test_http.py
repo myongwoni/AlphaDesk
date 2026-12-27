@@ -1,3 +1,4 @@
+import logging
 import threading
 
 import httpx
@@ -174,6 +175,15 @@ def test_network_error_cause_masks_secrets() -> None:
     with pytest.raises(TemporaryError) as info:
         caller.request("list", "GET", URL, params={"crtfc_key": "KEY-9"})
     assert "KEY-9" not in str(info.value) and MASK in info.value.cause
+
+
+def test_request_url_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
+    # httpx는 요청 주소를 INFO로 남긴다. 주소에 든 인증키가 로그로 새지 않게 꺼 둔다
+    transport, requests = _always(200)
+    with caplog.at_level(logging.DEBUG):
+        _caller(transport, FakeTime()).request("list", "GET", URL, params={"crtfc_key": "KEY-9"})
+    assert "KEY-9" in str(requests[0].url)
+    assert "KEY-9" not in caplog.text and URL not in caplog.text
 
 
 def test_sanitize_masks_secret_named_fields_without_known_value() -> None:

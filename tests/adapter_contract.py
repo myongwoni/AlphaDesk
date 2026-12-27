@@ -18,6 +18,9 @@ Call = Callable[[], Sequence[Any]]
 Key = Callable[[Any], Any]
 
 by_date: Key = attrgetter("date")
+# 공시와 재무는 `date`가 없어 `key`로 아래 둘을 넘긴다. 어댑터의 정렬 순서와 같다
+by_filing: Key = attrgetter("filed_at", "source_id")
+by_period: Key = attrgetter("period_end", "fiscal_period", "account")
 
 
 def check_normal(call: Call, item_type: type, count: int, key: Key = by_date) -> list[Any]:

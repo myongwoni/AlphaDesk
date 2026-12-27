@@ -12,6 +12,8 @@ import httpx
 from alpha_desk.domain import TemporaryError
 
 logger = logging.getLogger(__name__)
+# httpx는 요청마다 주소를 INFO로 남긴다. 인증키가 주소에 들어가는 제공자(DART)가 있어 끈다
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 TIMEOUT_SECONDS = 10.0
 RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0)  # 쉬는 시간(초). 이만큼 다시 부른다
