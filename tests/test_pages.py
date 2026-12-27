@@ -227,7 +227,7 @@ def test_dashboard_without_kiwoom_key_and_bars_shows_guide(client: TestClient) -
     page = client.get("/").text
     assert "키움 키가 설정되지 않았습니다" in page
     assert "KIWOOM_APP_KEY" in page and "KIWOOM_SECRET_KEY" in page
-    assert "기준일" not in page
+    assert 'class="asof"' not in page  # 화면 위의 기준일. 거시지표 표의 "기준일" 열과 다르다
 
 
 def test_dashboard_with_kiwoom_key_hides_guide(config: Config) -> None:

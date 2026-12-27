@@ -6,8 +6,13 @@ from collections.abc import Callable
 from sqlalchemy.orm import Session
 
 from alpha_desk import settings
+from alpha_desk.adapters.bea import BeaAdapter
+from alpha_desk.adapters.bls import BlsAdapter
 from alpha_desk.adapters.dart import DartAdapter
+from alpha_desk.adapters.ecos import EcosAdapter
 from alpha_desk.adapters.edgar import EdgarAdapter
+from alpha_desk.adapters.fred import FredAdapter
+from alpha_desk.adapters.goldapi import GoldApiAdapter
 from alpha_desk.adapters.kiwoom import KiwoomAdapter
 from alpha_desk.adapters.yahoo import YahooAdapter
 from alpha_desk.config import Config
@@ -22,6 +27,11 @@ ADAPTER_FACTORIES: list[Callable[[Config], Adapter]] = [
     YahooAdapter,
     DartAdapter,
     EdgarAdapter,
+    EcosAdapter,
+    FredAdapter,
+    GoldApiAdapter,
+    BlsAdapter,
+    BeaAdapter,
 ]
 
 _adapters: dict[str, Adapter] = {}

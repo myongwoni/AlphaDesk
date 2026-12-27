@@ -2,7 +2,7 @@
 
 import datetime as dt
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
@@ -120,6 +120,61 @@ class Financial(Base):
     value: Mapped[int] = mapped_column(BigInteger)
     currency: Mapped[str]
     source: Mapped[str]
+
+
+class MacroSeries(Base):
+    """거시지표. `adapter`와 `source_code`가 어디서 무엇을 받을지 정한다."""
+
+    __tablename__ = "macro_series"
+    __table_args__ = (UniqueConstraint("code"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str]
+    name: Mapped[str]
+    unit: Mapped[str]
+    adapter: Mapped[str]
+    source_code: Mapped[str]  # 그 출처의 코드 그대로. ECOS는 `통계표/주기/항목`이다
+    frequency: Mapped[str]
+    display: Mapped[str]
+    sort_order: Mapped[int]
+    is_active: Mapped[bool] = mapped_column(default=True)
+
+
+class MacroValue(Base):
+    """거시지표의 값. 월간 값의 `date`는 그달 1일이고, 값이 없는 날은 저장하지 않는다."""
+
+    __tablename__ = "macro_value"
+
+    series_id: Mapped[int] = mapped_column(ForeignKey("macro_series.id"), primary_key=True)
+    date: Mapped[dt.date] = mapped_column(primary_key=True)
+    value: Mapped[float]
+
+
+class Event(Base):
+    """이벤트. `source`는 어댑터 이름이거나 `rule`(규칙 계산)·`manual`(직접 등록)이다.
+
+    `date`는 그 지역의 현지 날짜다. 시각은 저장하지 않고 필요하면 `note`에 적는다.
+    """
+
+    __tablename__ = "event"
+    __table_args__ = (UniqueConstraint("source", "source_id"), Index("ix_event_date", "date"))
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str]
+    source_id: Mapped[str]
+    date: Mapped[dt.date]
+    region: Mapped[str]
+    category: Mapped[str]
+    importance: Mapped[str]
+    title: Mapped[str]
+    symbol_id: Mapped[int | None] = mapped_column(ForeignKey("symbol.id"))  # 실적 발표만
+    # 관련 거시지표의 코드 목록. 비어 있으면 JSON `null`이 아니라 SQL NULL로 둔다
+    related: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
+    note: Mapped[str | None]
+    is_active: Mapped[bool] = mapped_column(default=True)
+    # 사용자가 관리 화면에서 껐으면 참이다. 수집이 끈 것(발표 연기)과 구분해, 수집이 다시 켜지
+    # 않게 한다. 사용자가 다시 켜면 거짓으로 돌린다
+    disabled_by_user: Mapped[bool] = mapped_column(default=False)
 
 
 class Setting(Base):

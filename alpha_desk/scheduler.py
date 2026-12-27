@@ -21,8 +21,10 @@ from alpha_desk.collectors import (
     JobContext,
     JobResult,
     disclosures,
+    events,
     financials,
     flows,
+    macro,
     merge_results,
     prices,
 )
@@ -135,6 +137,16 @@ def collect_financials(context: JobContext, only_new: bool = False) -> JobResult
     return financials.collect(context, dt.datetime.now(dt.UTC), only_new=only_new)
 
 
+def collect_macro(context: JobContext) -> JobResult:
+    """거시지표 수집."""
+    return macro.collect(context, dt.datetime.now(dt.UTC))
+
+
+def collect_events(context: JobContext) -> JobResult:
+    """이벤트 수집. 지표 발표일을 받고 규칙 이벤트를 계산한다."""
+    return events.collect(context, dt.datetime.now(dt.UTC))
+
+
 JOBS: tuple[Job, ...] = (
     Job("collect_kr", "국내 수집", collect_kr, Schedule(dt.time(18, 0), "mon-fri")),
     Job("collect_us", "미국 수집", collect_us, Schedule(dt.time(7, 30), "tue-sat")),
@@ -148,6 +160,9 @@ JOBS: tuple[Job, ...] = (
         Schedule((dt.time(7, 0), dt.time(19, 0), dt.time(23, 0))),
     ),
     Job("financials", "재무", collect_financials, Schedule(dt.time(9, 0), "sat")),
+    # 아침에는 미국 지표의 전날 값을, 저녁에는 한국 지표의 그날 값을 받는다
+    Job("macro", "거시지표", collect_macro, Schedule((dt.time(7, 30), dt.time(18, 0)))),
+    Job("events", "이벤트", collect_events, Schedule(dt.time(7, 0))),
     Job("cleanup", "수집 이력 정리", cleanup, Schedule(dt.time(4, 0))),
 )
 

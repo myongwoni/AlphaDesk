@@ -20,6 +20,7 @@
     <a class="brand" href="/">alpha<span>·</span>desk</a>
     <nav class="nav" aria-label="메뉴">
       <a href="/"{% if active == "dashboard" %} class="active"{% endif %}>대시보드</a>
+      <a href="/macro"{% if active == "macro" %} class="active"{% endif %}>거시지표</a>
       <a href="/admin"{% if active == "admin" %} class="active"{% endif %}>관리</a>
     </nav>
     <div class="top-right">

@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from alpha_desk import settings
+from alpha_desk import routing, settings
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
 from alpha_desk.domain import AuthError, ErrorKind, FormatChangedError, RunStatus
@@ -503,8 +503,61 @@ def test_job_table_has_collect_jobs_and_daily_cleanup() -> None:
             Schedule((dt.time(7, 0), dt.time(19, 0), dt.time(23, 0))),
         ),
         ("financials", "재무", Schedule(dt.time(9, 0), "sat")),
+        ("macro", "거시지표", Schedule((dt.time(7, 30), dt.time(18, 0)))),
+        ("events", "이벤트", Schedule(dt.time(7, 0))),
         ("cleanup", "수집 이력 정리", DAILY_4AM),
     ]
+
+
+def test_macro_and_events_jobs_run_daily_and_missed_runs_are_made_up(
+    context: JobContext, session: Session
+) -> None:
+    jobs = [job for job in JOBS if job.name in ("macro", "events")]
+    assert [job.schedule.label() for job in jobs] == ["매일 07:30, 18:00", "매일 07:00"]
+    scheduler = Scheduler(context, jobs)
+    monday = dt.datetime(2027, 1, 4, 7, 40, tzinfo=KST)
+    assert scheduler.missed_jobs(monday) == ["macro", "events"]  # 성공한 적이 없다
+
+    for job in jobs:
+        session.add(CollectRun(job=job.name, started_at=monday, status=RunStatus.SUCCESS))
+    session.commit()
+    assert scheduler.missed_jobs(monday.replace(hour=17, minute=59)) == []
+    assert scheduler.missed_jobs(monday.replace(hour=18, minute=0)) == ["macro"]
+    # 주말에도 실행한다. 다음 날 07:00이 지나면 이벤트도 놓친 것이다
+    assert scheduler.missed_jobs(monday.replace(day=5, hour=6, minute=59)) == ["macro"]
+    assert scheduler.missed_jobs(monday.replace(day=5, hour=7, minute=0)) == ["macro", "events"]
+    saturday = dt.datetime(2027, 1, 9, 7, 31, tzinfo=KST)
+    for job in jobs:
+        session.add(CollectRun(job=job.name, started_at=saturday, status=RunStatus.SUCCESS))
+    session.commit()
+    assert scheduler.missed_jobs(saturday.replace(day=10, hour=7, minute=29)) == ["macro", "events"]
+    assert scheduler.missed_jobs(saturday.replace(hour=17, minute=59)) == []
+
+
+def test_start_makes_up_missed_macro_and_events_runs(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    # 등록된 어댑터가 없어 외부를 부르지 않는다. 지표가 없고 규칙 이벤트만 계산된다
+    monkeypatch.setattr(routing, "ADAPTER_FACTORIES", [])
+    routing.register_adapters(context.config)
+    settings.put(session, "event.releases", [])
+    session.commit()
+    scheduler = Scheduler(context, [job for job in JOBS if job.name in ("macro", "events")])
+    scheduler.start(dt.datetime.now(dt.UTC))
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and len(_done_runs(session)) < 2:
+            time.sleep(0.05)
+    finally:
+        scheduler.shutdown(wait_seconds=5)
+    assert sorted(_done_runs(session)) == [
+        ("events", RunStatus.SUCCESS),
+        ("macro", RunStatus.SUCCESS),
+    ]
+
+
+def _done_runs(session: Session) -> list[tuple[str, str]]:
+    return [(run.job, run.status) for run in _runs(session) if run.finished_at is not None]
 
 
 def test_start_registers_jobs_and_runs_missed(context: JobContext, session: Session) -> None:

@@ -3,10 +3,21 @@ from datetime import UTC, date, datetime, timedelta, timezone
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from alpha_desk.models import Base, CollectRun, Disclosure, Financial, Symbol, SymbolCode
+from alpha_desk.models import (
+    Base,
+    CollectRun,
+    Disclosure,
+    Event,
+    Financial,
+    MacroSeries,
+    MacroValue,
+    Symbol,
+    SymbolCode,
+)
 
 
 def _symbol(code: str = "005930") -> Symbol:
@@ -138,3 +149,99 @@ def test_financial_keeps_large_value(session: Session) -> None:
     session.commit()
     session.expire_all()
     assert session.get(Financial, (symbol.id, 2025, "FY", "revenue")).value == revenue
+
+
+def _series(code: str = "KR_BASE_RATE") -> MacroSeries:
+    return MacroSeries(
+        code=code,
+        name="한국 기준금리",
+        unit="%",
+        adapter="ecos",
+        source_code="722Y001/D/0101000",
+        frequency="D",
+        display="value",
+        sort_order=1,
+    )
+
+
+def _event(source: str, source_id: str, **values: object) -> Event:
+    return Event(
+        source=source,
+        source_id=source_id,
+        date=date(2027, 1, 13),
+        region="US",
+        category="data",
+        importance="high",
+        title="미국 소비자물가",
+        **values,
+    )
+
+
+def test_macro_series_duplicate_code_raises(session: Session) -> None:
+    session.add_all([_series(), _series("USD_KRW")])
+    session.flush()
+    session.add(_series())
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_macro_value_duplicate_date_raises(session: Session) -> None:
+    series = _series()
+    session.add(series)
+    session.flush()
+    assert series.is_active is True
+    session.add_all(
+        [
+            MacroValue(series_id=series.id, date=date(2026, 12, 23), value=3.25),
+            MacroValue(series_id=series.id, date=date(2026, 12, 24), value=3.25),
+        ]
+    )
+    session.flush()
+    session.expunge_all()
+    session.add(MacroValue(series_id=series.id, date=date(2026, 12, 24), value=3.0))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_macro_value_keeps_fraction_and_unknown_series_raises(session: Session) -> None:
+    series = _series()
+    session.add(series)
+    session.flush()
+    session.add(MacroValue(series_id=series.id, date=date(2026, 11, 1), value=337.196))
+    session.commit()
+    session.expire_all()
+    assert session.get(MacroValue, (series.id, date(2026, 11, 1))).value == 337.196
+    session.add(MacroValue(series_id=999, date=date(2026, 11, 1), value=1.0))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_event_duplicate_source_id_raises(session: Session) -> None:
+    # 같은 `source_id`라도 출처가 다르면 따로 저장한다
+    session.add_all([_event("bls", "cpi:2027-01-13"), _event("fred", "cpi:2027-01-13")])
+    session.flush()
+    session.add(_event("bls", "cpi:2027-01-13"))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_event_defaults_and_related_list(session: Session) -> None:
+    plain = _event("rule", "us_option_expiry:2027-01-15")
+    linked = _event(
+        "bls", "cpi:2027-01-13", related=["US_CPI", "US_BOND_10Y"], note="한국시간 22:30"
+    )
+    session.add_all([plain, linked])
+    session.commit()
+    session.expire_all()
+    assert (plain.is_active, plain.disabled_by_user) == (True, False)
+    assert (plain.symbol_id, plain.related, plain.note) == (None, None, None)
+    assert linked.related == ["US_CPI", "US_BOND_10Y"]
+    # 관련 지표가 없으면 JSON `null` 글자가 아니라 빈 값으로 저장한다
+    empty = session.scalar(select(func.count()).select_from(Event).where(Event.related.is_(None)))
+    assert empty == 1
+
+
+def test_event_unknown_symbol_raises(session: Session) -> None:
+    session.add(_event("finnhub", "AAPL:2027:Q1", symbol_id=999))
+    with pytest.raises(IntegrityError):
+        session.flush()

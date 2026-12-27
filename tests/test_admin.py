@@ -8,8 +8,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from alpha_desk import queries, routing
+from alpha_desk.adapters.bea import BeaAdapter
+from alpha_desk.adapters.bls import BlsAdapter
 from alpha_desk.adapters.dart import DartAdapter
+from alpha_desk.adapters.ecos import EcosAdapter
 from alpha_desk.adapters.edgar import EdgarAdapter
+from alpha_desk.adapters.fred import FredAdapter
+from alpha_desk.adapters.goldapi import GoldApiAdapter
 from alpha_desk.adapters.kiwoom import KiwoomAdapter
 from alpha_desk.adapters.yahoo import YahooAdapter
 from alpha_desk.config import Config
@@ -642,6 +647,30 @@ def test_dart_and_edgar_are_listed_with_check_and_values_are_hidden(
     with TestClient(create_app(config, run_scheduler=False)) as client:
         page = client.get("/admin/collect").text
     assert page.count("미설정") >= 2 and "설정됨" not in page
+
+
+def test_macro_and_event_adapters_are_listed_with_check_and_values_are_hidden(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    values = {
+        "ecos_api_key": "ecos-key-value",
+        "fred_api_key": "fred-key-value",
+        "goldapi_api_key": "gold-key-value",
+        "user_email": "someone@example.com",
+    }
+    factories = [EcosAdapter, FredAdapter, GoldApiAdapter, BlsAdapter, BeaAdapter]
+    monkeypatch.setattr(routing, "ADAPTER_FACTORIES", factories)
+    with TestClient(create_app(config.model_copy(update=values), run_scheduler=False)) as client:
+        page = client.get("/admin/collect").text
+    assert page.count("설정됨") == 5
+    for name in ("ecos", "fred", "goldapi", "bls", "bea"):
+        assert f"/admin/collect/adapters/{name}/check" in page
+    for value in values.values():
+        assert value not in page
+    # 키와 연락처가 없으면 미설정이다. `bea`만 설정이 필요 없다
+    with TestClient(create_app(config, run_scheduler=False)) as client:
+        page = client.get("/admin/collect").text
+    assert page.count("미설정") >= 4 and page.count("설정됨") == 1
 
 
 def test_check_adapter_success(client: TestClient, fakes: dict[str, FakeAdapter]) -> None:

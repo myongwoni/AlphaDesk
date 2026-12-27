@@ -231,7 +231,7 @@ table.data { width: 100%; border-collapse: collapse; white-space: nowrap; }
 .seg { display: inline-flex; gap: 4px; }
 .seg .btn.active { border-color: var(--accent); color: var(--accent); }
 
-input, select {
+input, select, textarea {
   padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -244,6 +244,10 @@ input, select {
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
 .fields input { width: 100%; }
+/* 여러 개를 고르는 체크박스 묶음(이벤트의 관련 지표) */
+.checks { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 10px 0 0; padding: 0; border: 0; font-size: 12px; color: var(--muted); }
+.checks legend { padding: 0; margin-bottom: 4px; }
+.checks label { display: inline-flex; align-items: center; gap: 4px; color: var(--text); white-space: nowrap; }
 
 /* ----- 목록 ----- */
 .list { list-style: none; margin: 0; padding: 0; }
@@ -275,6 +279,8 @@ input, select {
 .chart { height: 380px; }
 .chart.mid { height: 240px; }
 .chart.mini { height: 72px; margin-top: 8px; }
+/* 거시지표 카드의 차트. 축을 보여 주므로 mini보다 높다 */
+.chart.small { height: 150px; margin-top: 8px; }
 .chart-msg { margin: 0; padding: 24px 0; color: var(--warn); font-size: 13px; }
 .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); }
 .legend i { display: inline-block; width: 12px; height: 3px; margin-right: 5px; border-radius: 2px; vertical-align: middle; }

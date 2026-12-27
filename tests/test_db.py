@@ -52,3 +52,32 @@ def test_revision_0004_downgrades_and_upgrades(config: Config, engine: Engine) -
         item["column_names"] for item in inspect(engine).get_unique_constraints("disclosure")
     ]
     assert uniques == [["symbol_id", "source", "source_id"]]
+
+
+def test_revision_0005_downgrades_and_upgrades(config: Config, engine: Engine) -> None:
+    alembic_config = AlembicConfig("alembic.ini")
+    alembic_config.attributes["config"] = config
+    m4_tables = {"macro_series", "macro_value", "event"}
+
+    def tables() -> set[str]:
+        return set(inspect(engine).get_table_names())
+
+    assert m4_tables <= tables()
+    command.downgrade(alembic_config, "0004")
+    assert not m4_tables & tables()
+    assert {"disclosure", "financial"} <= tables()
+    command.upgrade(alembic_config, "head")
+    assert m4_tables <= tables()
+    inspector = inspect(engine)
+    indexes = {index["name"]: index["column_names"] for index in inspector.get_indexes("event")}
+    assert indexes["ix_event_date"] == ["date"]
+
+    def uniques(table: str) -> list[list[str]]:
+        return [item["column_names"] for item in inspector.get_unique_constraints(table)]
+
+    assert uniques("event") == [["source", "source_id"]]
+    assert uniques("macro_series") == [["code"]]
+    assert inspector.get_pk_constraint("macro_value")["constrained_columns"] == [
+        "series_id",
+        "date",
+    ]

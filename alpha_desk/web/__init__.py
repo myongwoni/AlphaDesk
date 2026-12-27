@@ -185,6 +185,31 @@ def is_http_url(value: str | None) -> bool:
     return (value or "").lower().startswith(("http://", "https://"))
 
 
+def format_macro_value(value: float | None) -> str:
+    """거시지표의 값. 쉼표를 넣고 소수 둘째 자리까지 쓴다. 단위는 옆에 따로 적는다."""
+    return "-" if value is None else f"{round_half_up(value, 2):,.2f}"
+
+
+def format_macro_change(stat: queries.MacroStat) -> str:
+    """거시지표의 변화. 금리와 `yoy` 지표는 `+0.25%p`, 나머지는 `+0.82%`처럼 쓴다."""
+    text = format_pct(stat.change)
+    return f"{text}p" if stat.in_points and stat.change is not None else text
+
+
+def format_month(value: dt.date | None) -> str:
+    """월간 값의 기준 달을 `26/11`로 적는다."""
+    return "-" if value is None else f"{value:%y/%m}"
+
+
+def format_days_left(days: int) -> str:
+    """이벤트까지 남은 일수. 오늘은 `오늘`, 그 밖은 `D-3`처럼 쓴다."""
+    return "오늘" if days == 0 else f"D-{days}"
+
+
+TEMPLATES.env.filters["macro_value"] = format_macro_value
+TEMPLATES.env.filters["macro_change"] = format_macro_change
+TEMPLATES.env.filters["month"] = format_month
+TEMPLATES.env.filters["days_left"] = format_days_left
 TEMPLATES.env.filters["multiple"] = format_multiple
 TEMPLATES.env.filters["percent"] = format_percent
 TEMPLATES.env.filters["amount"] = format_amount

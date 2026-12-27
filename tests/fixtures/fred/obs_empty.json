@@ -1,0 +1,15 @@
+{
+ "realtime_start": "2026-12-26",
+ "realtime_end": "2026-12-26",
+ "observation_start": "2027-06-01",
+ "observation_end": "2027-06-30",
+ "units": "lin",
+ "output_type": 1,
+ "file_type": "json",
+ "order_by": "observation_date",
+ "sort_order": "asc",
+ "count": 0,
+ "offset": 0,
+ "limit": 100000,
+ "observations": []
+}

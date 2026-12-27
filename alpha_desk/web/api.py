@@ -1,14 +1,17 @@
 """JSON 경로. 모두 조회 전용이다."""
 
+import datetime as dt
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from alpha_desk import queries
+from alpha_desk import queries, settings
+from alpha_desk.collectors import years_before
 from alpha_desk.models import Symbol
-from alpha_desk.web import get_session
+from alpha_desk.scheduler import KST
+from alpha_desk.web import current_time, get_session
 
 router = APIRouter(prefix="/api")
 
@@ -58,6 +61,51 @@ def symbol_bars(
         }
         for bar in queries.daily_bars(session, symbol_id)
     ]
+
+
+@router.get("/macro/{code}", response_model=None)
+def macro_values(
+    code: str,
+    session: Annotated[Session, Depends(get_session)],
+    now: Annotated[dt.datetime, Depends(current_time)],
+) -> dict[str, Any] | JSONResponse:
+    """거시지표 하나의 처음 적재 범위(`backfill.years`년) 값과, 그 지표가 관련 지표인 지난 이벤트.
+
+    값은 화면에 보이는 값이다(`yoy` 지표는 전년 같은 달 대비 %). 꺼진 지표도 답한다.
+    이벤트의 `date`는 이벤트 날짜, `time`은 차트에 점을 찍을 값의 날짜다
+    (`queries.macro_event_date`). 가리키는 값이 `points`에 없는 이벤트는 싣지 않는다.
+    """
+    series = next(
+        (item for item in queries.macro_series(session, active_only=False) if item.code == code),
+        None,
+    )
+    if series is None:
+        return JSONResponse({"detail": f"지표를 찾지 못했습니다: {code}"}, status_code=404)
+    today = now.astimezone(KST).date()
+    # 수집이 처음 적재하는 범위와 같다(`collectors/macro.py`)
+    start = years_before(today, settings.get(session, "backfill.years"))
+    points = queries.macro_points(session, [series], start)[series.id]
+    events = []
+    for event in queries.events_between(session, start, today):
+        if code not in (event.related or []):
+            continue
+        time = queries.macro_event_date(series, points, event.date)
+        if time is not None:
+            events.append(
+                {
+                    "date": event.date.isoformat(),
+                    "time": time.isoformat(),
+                    "title": event.title,
+                    "importance": event.importance,
+                }
+            )
+    return {
+        "code": series.code,
+        "name": series.name,
+        "unit": series.unit,
+        "points": [{"time": point.date.isoformat(), "value": point.value} for point in points],
+        "events": events,
+    }
 
 
 @router.get("/symbols/{symbol_id}/flows", response_model=None)

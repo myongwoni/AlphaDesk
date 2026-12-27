@@ -20,12 +20,17 @@ class SymbolKind(StrEnum):
 
 
 class DataKind(StrEnum):
-    """연결 설정(`route.{값}`)이 있는 데이터 종류."""
+    """어댑터에서 받는 데이터 종류.
+
+    거시지표와 이벤트는 지표·발표마다 어댑터가 정해져 있어 연결 설정(`route.{값}`)이 없다.
+    """
 
     DAILY_BARS = "daily_bars"
     INVESTOR_FLOWS = "investor_flows"
     DISCLOSURES = "disclosures"
     FINANCIALS = "financials"
+    MACRO = "macro"
+    EVENTS = "events"
 
 
 class RunStatus(StrEnum):
@@ -88,6 +93,27 @@ class EventCategory(StrEnum):
     EARNINGS = "earnings"
     POLITICS = "politics"
     OTHER = "other"
+
+
+class Importance(StrEnum):
+    """이벤트의 중요도. 핵심과 일반 두 단계다."""
+
+    HIGH = "high"
+    NORMAL = "normal"
+
+
+class MacroFrequency(StrEnum):
+    """거시지표의 주기. 월간 값의 날짜는 그달 1일이다."""
+
+    DAILY = "D"
+    MONTHLY = "M"
+
+
+class MacroDisplay(StrEnum):
+    """거시지표를 보여 주는 방식. `yoy`는 저장한 지수의 전년 같은 달 대비 %다."""
+
+    VALUE = "value"
+    YOY = "yoy"
 
 
 # --- 공통 데이터 형식 (값을 바꿀 수 없다. "(선택)" 항목만 None을 허용한다) ---

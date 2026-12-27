@@ -135,6 +135,34 @@ def test_request_does_not_retry_other_statuses(status: int) -> None:
     assert response.status_code == status and len(requests) == 1 and fake.sleeps == []
 
 
+def test_request_does_not_retry_statuses_the_adapter_excludes() -> None:
+    # 한도가 작거나 자동 요청을 차단하는 제공자는 429를 다시 부르지 않고 직접 판정한다
+    transport, requests = _always(429, "slow down")
+    fake = FakeTime()
+    caller = HttpCaller(
+        "fake", 0.0, no_retry_statuses=(429,), transport=transport, sleep=fake.sleep
+    )
+    response = caller.request("bars", "GET", URL)
+    assert response.status_code == 429 and response.text == "slow down"
+    assert len(requests) == 1 and fake.sleeps == []
+
+
+def test_request_excluded_statuses_keep_other_retries() -> None:
+    statuses = iter([503, 429])
+    transport = httpx.MockTransport(lambda request: httpx.Response(next(statuses)))
+    fake = FakeTime()
+    caller = HttpCaller(
+        "fake",
+        0.0,
+        no_retry_statuses=(429,),
+        transport=transport,
+        sleep=fake.sleep,
+        clock=fake.clock,
+    )
+    assert caller.request("bars", "GET", URL).status_code == 429
+    assert fake.sleeps == [1.0]  # 5xx는 그대로 재시도한다
+
+
 def test_request_retries_when_adapter_says_temporary() -> None:
     transport, requests = _always(200, '{"return_code": 5, "return_msg": "[1700:한도 초과]"}')
     fake = FakeTime()

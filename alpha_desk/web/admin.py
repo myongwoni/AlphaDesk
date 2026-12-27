@@ -1,8 +1,11 @@
 """관리 화면. 값을 바꾸는 요청은 POST로 받고 `Origin`을 확인한 뒤 303으로 돌아간다."""
 
+import datetime as dt
 import logging
 import re
-from typing import Annotated, cast
+import uuid
+from collections.abc import Collection
+from typing import Annotated, Any, cast
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -12,19 +15,23 @@ from sqlalchemy.orm import Session
 
 from alpha_desk import queries, routing
 from alpha_desk.collectors import IDENTIFIER_COLUMNS
+from alpha_desk.collectors.events import HORIZON_DAYS, MANUAL_SOURCE, disable_overlapped
 from alpha_desk.domain import (
     AdapterError,
     Company,
     DataKind,
+    EventCategory,
+    Importance,
     LoadStatus,
     Market,
     RunStatus,
     SymbolKind,
 )
-from alpha_desk.models import Symbol
+from alpha_desk.models import Event, Symbol
 from alpha_desk.ports import CompanySource
-from alpha_desk.web import get_session, render
-from alpha_desk.web.pages import MARKET_LABELS
+from alpha_desk.scheduler import KST
+from alpha_desk.web import current_time, format_date, get_session, render
+from alpha_desk.web.pages import CATEGORY_LABELS, MARKET_LABELS, REGION_LABELS, SOURCE_LABELS
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +65,24 @@ LOAD_BADGES = {
     LoadStatus.FAILED: ("실패", "fail"),
     LoadStatus.WAITING: ("대기", ""),
 }
+# 이벤트 목록의 기간. 기본은 오늘부터 수집이 맞추는 범위까지이고, 고르면 더 멀리나 지난 것도 싣는다
+EVENT_PAST_DAYS = 30
+EVENT_YEAR_DAYS = 365
+PERIOD_UPCOMING, PERIOD_YEAR, PERIOD_PAST, PERIOD_ALL = "upcoming", "year", "past", "all"
+EVENT_PERIODS = {
+    PERIOD_UPCOMING: f"앞으로 {HORIZON_DAYS}일",
+    PERIOD_YEAR: "앞으로 1년",
+    PERIOD_PAST: f"지난 것 포함 (지난 {EVENT_PAST_DAYS}일부터)",
+    PERIOD_ALL: "전체",
+}
+# 직접 등록할 수 있는 분류. 실적 발표는 수집만 넣는다(M6)
+MANUAL_CATEGORIES = {
+    value: label for value, label in CATEGORY_LABELS.items() if value != EventCategory.EARNINGS
+}
+IMPORTANCE_LABELS = {Importance.HIGH: "핵심 ★", Importance.NORMAL: "일반"}
+EVENT_TITLE_MAX_LENGTH = 100
+EVENT_NOTE_MAX_LENGTH = 200
+EVENT_DATE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def check_origin(request: Request) -> None:
@@ -270,6 +295,323 @@ def save_identifier(
         scheduler.run_now(FINANCIALS_JOB, only_new=True)
     action = f"식별자를 저장했습니다({identifier})" if identifier else "식별자를 지웠습니다"
     return _redirect("/admin/watchlist", f"{action}: {symbol.name} ({symbol.code})")
+
+
+# --- 이벤트 ---
+
+
+def _today(now: dt.datetime) -> dt.date:
+    """이벤트 목록의 "오늘". 한국 날짜다."""
+    return now.astimezone(KST).date()
+
+
+def _event_period(value: str) -> str:
+    """목록의 기간. 모르는 값은 기본(앞으로 90일)으로 본다."""
+    return value if value in EVENT_PERIODS else PERIOD_UPCOMING
+
+
+def _event_range(period: str, today: dt.date) -> tuple[dt.date, dt.date]:
+    """그 기간의 목록에 보이는 첫 날과 마지막 날."""
+    if period == PERIOD_ALL:
+        return dt.date.min, dt.date.max
+    if period == PERIOD_YEAR:
+        return today, today + dt.timedelta(days=EVENT_YEAR_DAYS)
+    start = today - dt.timedelta(days=EVENT_PAST_DAYS) if period == PERIOD_PAST else today
+    return start, today + dt.timedelta(days=HORIZON_DAYS)
+
+
+def _events_redirect(
+    notice: str, period: str, today: dt.date, dates: Collection[dt.date]
+) -> RedirectResponse:
+    """이벤트 화면으로 돌아간다. 고른 기간은 그대로 둔다.
+
+    방금 다룬 이벤트의 날짜(`dates`)가 그 기간 밖이면 목록에 보이지 않으므로, 기간을 "전체"로
+    바꾸고 알림에 적는다.
+    """
+    period = _event_period(period)
+    start, end = _event_range(period, today)
+    if any(not start <= date <= end for date in dates):
+        period = PERIOD_ALL
+        notice += " · 고른 기간 밖의 날짜가 있어 전체 기간으로 보여 줍니다"
+    query = {"notice": notice, **({} if period == PERIOD_UPCOMING else {"period": period})}
+    return RedirectResponse(f"/admin/events?{urlencode(query)}", status_code=303)
+
+
+def _events_page(
+    request: Request,
+    session: Session,
+    today: dt.date,
+    period: str,
+    notice: str | None = None,
+    form: dict[str, Any] | None = None,
+    errors: dict[str, str] | None = None,
+    edit: dict[str, Any] | None = None,
+    edit_errors: dict[str, str] | None = None,
+) -> HTMLResponse:
+    """이벤트 화면. `form`은 등록 칸에, `edit`는 고치기 칸에 다시 채울 값이다."""
+    period = _event_period(period)
+    series = queries.macro_series(session, active_only=False)
+    context = {
+        "active": "admin",
+        "tab": "events",
+        # 꺼진 것과 실적 발표도 함께 보여 준다
+        "events": queries.events_between(session, *_event_range(period, today), shown_only=False),
+        "series": series,
+        "series_names": {item.code: item.name for item in series},
+        "period": period,
+        "periods": EVENT_PERIODS,
+        "default_period": PERIOD_UPCOMING,
+        "regions": REGION_LABELS,
+        "categories": CATEGORY_LABELS,
+        "manual_categories": MANUAL_CATEGORIES,
+        "importances": IMPORTANCE_LABELS,
+        "sources": SOURCE_LABELS,
+        "manual": MANUAL_SOURCE,
+        "high": Importance.HIGH,
+        "notice": notice,
+        "form": form or {"related": []},
+        "errors": errors or {},
+        "edit": edit,
+        "edit_errors": edit_errors or {},
+    }
+    failed = bool(errors or edit_errors)
+    return render(request, session, "admin/events.html", context, 400 if failed else 200)
+
+
+def _parse_event_date(text: str) -> dt.date | None:
+    """`2027-01-27` 꼴의 날짜. 꼴이 다르거나 없는 날짜면 `None`이다."""
+    if not EVENT_DATE_PATTERN.fullmatch(text):
+        return None
+    try:
+        return dt.date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _date_error(text: str) -> str:
+    """읽지 못한 날짜의 이유. 꼴은 맞지만 달력에 없는 날짜(`2027-02-30`)를 따로 알린다."""
+    if EVENT_DATE_PATTERN.fullmatch(text):
+        return "없는 날짜입니다"
+    return "2027-01-27처럼 적어야 합니다"
+
+
+def _parse_event_dates(text: str) -> tuple[list[dt.date], dict[str, list[str]]]:
+    """줄바꿈이나 쉼표로 나눈 날짜들과, 읽지 못한 것을 이유별로 모은 것(`3번째 2027-13-01`)."""
+    dates: list[dt.date] = []
+    wrong: dict[str, list[str]] = {}
+    pieces = [piece.strip() for piece in re.split(r"[,\n]", text)]
+    for number, piece in enumerate([piece for piece in pieces if piece], start=1):
+        parsed = _parse_event_date(piece)
+        if parsed is None:
+            wrong.setdefault(_date_error(piece), []).append(f"{number}번째 {piece}")
+        else:
+            dates.append(parsed)
+    return dates, wrong
+
+
+def _event_errors(
+    session: Session, title: str, importance: str, note: str, related: list[str]
+) -> dict[str, str]:
+    """등록과 고치기가 함께 받는 칸(제목, 중요도, 메모, 관련 지표)의 틀린 곳과 이유."""
+    errors: dict[str, str] = {}
+    if not 1 <= len(title) <= EVENT_TITLE_MAX_LENGTH:
+        errors["title"] = f"제목은 1~{EVENT_TITLE_MAX_LENGTH}자입니다"
+    if importance not in IMPORTANCE_LABELS:
+        errors["importance"] = "중요도를 고르세요"
+    if len(note) > EVENT_NOTE_MAX_LENGTH:
+        errors["note"] = f"메모는 {EVENT_NOTE_MAX_LENGTH}자까지입니다"
+    known = {series.code for series in queries.macro_series(session, active_only=False)}
+    unknown = [code for code in related if code not in known]
+    if unknown:
+        errors["related"] = f"없는 지표 코드입니다: {', '.join(unknown)}"
+    return errors
+
+
+def _manual_dates(session: Session, title: str, dates: list[dt.date]) -> dict[dt.date, bool]:
+    """그 제목의 직접 등록 이벤트가 이미 있는 날짜와 켜져 있는지. 꺼진 것도 센다."""
+    rows = session.execute(
+        select(Event.date, Event.is_active).where(
+            Event.source == MANUAL_SOURCE, Event.title == title, Event.date.in_(dates)
+        )
+    )
+    return {date: is_active for date, is_active in rows}
+
+
+@router.get("/events")
+def events(
+    request: Request,
+    session: SessionDep,
+    now: Annotated[dt.datetime, Depends(current_time)],
+    period: str = PERIOD_UPCOMING,
+    edit: int | None = None,
+    notice: str | None = None,
+) -> HTMLResponse:
+    values = None
+    if edit is not None:
+        event = session.get(Event, edit)
+        if event is None:
+            raise HTTPException(404, f"없는 이벤트입니다: {edit}")
+        values = {
+            "event": event,
+            "title": event.title,
+            "importance": event.importance,
+            "note": event.note or "",
+            "related": event.related or [],
+            "date": event.date.isoformat(),
+        }
+    return _events_page(request, session, _today(now), period, notice=notice, edit=values)
+
+
+@router.post("/events", dependencies=[OriginCheck], response_model=None)
+def register_events(
+    request: Request,
+    session: SessionDep,
+    now: Annotated[dt.datetime, Depends(current_time)],
+    title: Annotated[str, Form()] = "",
+    region: Annotated[str, Form()] = "",
+    category: Annotated[str, Form()] = "",
+    importance: Annotated[str, Form()] = "",
+    note: Annotated[str, Form()] = "",
+    dates: Annotated[str, Form()] = "",
+    related: Annotated[list[str] | None, Form()] = None,
+    period: Annotated[str, Form()] = PERIOD_UPCOMING,
+) -> HTMLResponse | RedirectResponse:
+    """같은 이벤트의 날짜 여러 개를 한 번에 직접 등록한다.
+
+    틀린 칸이 하나라도 있으면 아무것도 저장하지 않는다. 같은 제목·같은 날짜의 직접 등록이 이미
+    있는 날짜는 건너뛴다. 같은 날짜·같은 제목의 켜진 자동 이벤트는 그 자리에서 끈다.
+    """
+    title, note, related = title.strip(), note.strip(), related or []
+    errors = _event_errors(session, title, importance, note, related)
+    if region not in REGION_LABELS:
+        errors["region"] = "지역을 고르세요"
+    if category not in MANUAL_CATEGORIES:
+        errors["category"] = "분류를 고르세요"
+    parsed, wrong = _parse_event_dates(dates)
+    if wrong:
+        errors["dates"] = " · ".join(
+            f"{reason}: {', '.join(pieces)}" for reason, pieces in wrong.items()
+        )
+    elif not parsed:
+        errors["dates"] = "날짜를 하나 이상 넣으세요"
+    if errors:
+        form = {
+            "title": title,
+            "region": region,
+            "category": category,
+            "importance": importance,
+            "note": note,
+            "dates": dates,
+            "related": related,
+        }
+        return _events_page(request, session, _today(now), period, form=form, errors=errors)
+
+    existing = _manual_dates(session, title, parsed)
+    # 입력 안에서 두 번 적은 날짜도 한 번만 넣는다
+    new_dates = sorted(set(parsed) - set(existing))
+    for date in new_dates:
+        session.add(
+            Event(
+                source=MANUAL_SOURCE,
+                # 직접 등록은 출처가 주는 번호가 없어 여기서 만든다. 무작위 값이며 날짜를 넣지
+                # 않는다(뒤에 날짜를 고치면 `source_id`의 날짜와 어긋나 헷갈린다)
+                source_id=uuid.uuid4().hex,
+                date=date,
+                region=region,
+                category=category,
+                importance=importance,
+                title=title,
+                related=related or None,
+                note=note or None,
+            )
+        )
+    # 다음 수집을 기다리지 않고, 같은 날짜·같은 제목의 자동 이벤트를 바로 끈다
+    overlapped = disable_overlapped(session, title, new_dates)
+    session.commit()
+    notice = f"등록했습니다: {title} {len(new_dates)}건"
+    if not new_dates:
+        notice = f"등록한 것이 없습니다: {title}"
+    skipped = []
+    if repeated := len(parsed) - len(set(parsed)):
+        skipped.append(f"입력에 중복된 날짜 {repeated}건")
+    if existing:
+        skipped.append(f"이미 있는 날짜 {len(existing)}건")
+    if skipped:
+        notice += f" · {', '.join(skipped)}은 건너뛰었습니다"
+    if not all(existing.values()):
+        notice += " · 꺼져 있는 이벤트와 겹칩니다"
+    if overlapped:
+        notice += f" · 같은 날짜의 자동 이벤트 {overlapped}건을 껐습니다"
+    return _events_redirect(notice, period, _today(now), parsed)
+
+
+@router.post("/events/{event_id}", dependencies=[OriginCheck], response_model=None)
+def save_event(
+    event_id: int,
+    request: Request,
+    session: SessionDep,
+    now: Annotated[dt.datetime, Depends(current_time)],
+    title: Annotated[str, Form()] = "",
+    importance: Annotated[str, Form()] = "",
+    note: Annotated[str, Form()] = "",
+    date: Annotated[str, Form()] = "",
+    related: Annotated[list[str] | None, Form()] = None,
+    period: Annotated[str, Form()] = PERIOD_UPCOMING,
+) -> HTMLResponse | RedirectResponse:
+    """이벤트의 제목, 중요도, 메모, 관련 지표를 고친다. 날짜는 직접 등록한 것만 고친다."""
+    event = session.get(Event, event_id)
+    if event is None:
+        raise HTTPException(404, f"없는 이벤트입니다: {event_id}")
+    title, note, date, related = title.strip(), note.strip(), date.strip(), related or []
+    errors = _event_errors(session, title, importance, note, related)
+    new_date = event.date
+    if event.source != MANUAL_SOURCE:
+        # 자동 이벤트의 날짜는 출처가 정한다. 화면에 칸이 없으므로 다른 날짜가 오면 막는다
+        if date and date != event.date.isoformat():
+            errors["date"] = "자동으로 받은 이벤트의 날짜는 고칠 수 없습니다"
+    else:
+        parsed = _parse_event_date(date)
+        if parsed is None:
+            errors["date"] = f"{_date_error(date)}: {date or '(빈 값)'}"
+        else:
+            new_date = parsed
+            changed = (title, new_date) != (event.title, event.date)
+            if changed and "title" not in errors and _manual_dates(session, title, [new_date]):
+                errors["date"] = "같은 제목·같은 날짜의 직접 등록 이벤트가 이미 있습니다"
+    if errors:
+        values = {
+            "event": event,
+            "title": title,
+            "importance": importance,
+            "note": note,
+            "related": related,
+            "date": date,
+        }
+        return _events_page(request, session, _today(now), period, edit=values, edit_errors=errors)
+    event.title, event.importance, event.date = title, importance, new_date
+    event.note, event.related = note or None, related or None
+    session.commit()
+    notice = f"고쳤습니다: {event.title} ({format_date(event.date)})"
+    return _events_redirect(notice, period, _today(now), [event.date])
+
+
+@router.post("/events/{event_id}/toggle", dependencies=[OriginCheck])
+def toggle_event(
+    event_id: int,
+    session: SessionDep,
+    now: Annotated[dt.datetime, Depends(current_time)],
+    period: Annotated[str, Form()] = PERIOD_UPCOMING,
+) -> RedirectResponse:
+    event = session.get(Event, event_id)
+    if event is None:
+        raise HTTPException(404, f"없는 이벤트입니다: {event_id}")
+    # 사용자가 끈 것은 표시해 두어 수집이 다시 켜지 않게 하고, 켜면 표시를 지운다
+    event.is_active = not event.is_active
+    event.disabled_by_user = not event.is_active
+    session.commit()
+    action = "켰습니다" if event.is_active else "껐습니다"
+    notice = f"{action}: {event.title} ({format_date(event.date)})"
+    return _events_redirect(notice, period, _today(now), [event.date])
 
 
 @router.get("/collect")
