@@ -61,7 +61,9 @@
             {{ num(quote.foreign_net|eok, quote.foreign_net, quote.foreign_net|eok_direction) }}
             {{ num(quote.institution_net|eok, quote.institution_net, quote.institution_net|eok_direction) }}
             {% endif %}
-            {{ num("-", none) }}
+            {# 공시를 수집하지 않는 종목은 값이 없다. 0건은 흐리게 적는다 #}
+            {% set filings = new_disclosures.get(quote.symbol.id) %}
+            {{ num("-" if filings is none else filings, filings, "" if filings else "flat") }}
             {{ num("-", none) }}
           </tr>
           {% endfor %}
@@ -70,6 +72,20 @@
     </div>
     {% else %}
     <p class="note">관심종목이 없습니다. <a class="badge" href="/admin/watchlist">관리 화면에서 등록</a></p>
+    {% endif %}
+  </section>
+
+  <section class="card col-12" id="disclosures">
+    <h2>최근 공시</h2>
+    {% if disclosures %}
+    <ul class="list">
+      {# 제목과 주소는 외부에서 받은 값이다. 자동 이스케이프에 맡기고 http(s) 주소만 링크로 만든다. #}
+      {% for item, symbol in disclosures %}
+      <li><time>{{ item.filed_at|kst_date }}</time><a class="who" href="/symbols/{{ symbol.market }}/{{ symbol.code }}">{{ symbol.name }}</a>{% if item.url is http_url %}<a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>{% else %}<span>{{ item.title }}</span>{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="note">아직 수집된 공시가 없습니다</p>
     {% endif %}
   </section>
 </div>

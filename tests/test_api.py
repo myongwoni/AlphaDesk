@@ -12,7 +12,7 @@ DAY = dt.date(2026, 12, 24)
 # 실행한 적이 없는 수집 작업. 작업 표의 순서대로 `cleanup` 앞에 나온다
 NEVER_RUN = [
     {"job": job, "status": None, "started_at": None, "finished_at": None, "row_count": None}
-    for job in ("collect_kr", "collect_us")
+    for job in ("collect_kr", "collect_us", "disclosures_kr", "disclosures_us", "financials")
 ]
 
 
