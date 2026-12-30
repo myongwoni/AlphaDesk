@@ -87,6 +87,12 @@ def test_alert_kind_matches_spec() -> None:
     ]
 
 
+def test_m6_values_match_spec() -> None:
+    # 연결 설정의 키(`route.news`)와 `news_summary.sentiment`에 쓰는 값이다(DB 명세 3.3절)
+    assert domain.DataKind.NEWS == "news"
+    assert [str(value) for value in domain.Sentiment] == ["positive", "negative", "neutral"]
+
+
 @pytest.mark.parametrize("name", SPEC_ERRORS)
 def test_error_carries_four_items(name: str) -> None:
     error = getattr(domain, name)("kiwoom", "daily_bars", "시간 초과", '{"rc": 1}')

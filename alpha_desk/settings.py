@@ -12,6 +12,8 @@ from alpha_desk.models import Setting
 # 키와 초기값. 나머지 키는 쓰는 마일스톤에서 더한다.
 DEFAULTS: dict[str, Any] = {
     "retention.collect_run_days": None,
+    # 뉴스 보관 일수. 게시된 지 이 일수가 지난 뉴스를 지운다. `None`이면 지우지 않는다
+    "retention.news_days": 90,
     "backfill.years": 5,
     # 공시를 처음 받을 때 거슬러 올라가는 일수
     "backfill.disclosure_days": 365,
@@ -42,11 +44,16 @@ DEFAULTS: dict[str, Any] = {
     "route.investor_flows": {"KR": ["kiwoom"]},
     "route.disclosures": {"KR": ["dart"], "US": ["edgar"]},
     "route.financials": {"KR": ["dart"], "US": ["edgar"]},
+    "route.news": {"KR": ["naver"], "US": ["finnhub"]},
+    # 제목 판정에 더 쓰는 별칭. `{"US:GOOGL": ["Google"]}`처럼 `시장:코드`별 목록이다
+    "news.aliases": {},
     # 시장별로 브리핑과 대시보드에 싣는 거시지표의 코드와 순서(메시지 명세 2.1절)
     "briefing.macro": {
         "KR": ["USD_KRW", "KR_BOND_3Y", "GOLD", "WTI"],
         "US": ["US_BOND_10Y", "DXY", "VIX", "WTI", "GOLD"],
     },
+    # AI에 보내는 종목별 뉴스 수
+    "briefing.news_per_symbol": 5,
     # 급등락 알림 기준(%), 이보다 오래된 공시는 알리지 않는 시간, 표에 방향 이모지를 붙일지
     "alert.move_pct": 5,
     "alert.disclosure_max_age_hours": 72,

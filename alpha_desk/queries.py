@@ -28,6 +28,8 @@ from alpha_desk.models import (
     InvestorFlowDaily,
     MacroSeries,
     MacroValue,
+    News,
+    NewsSummary,
     PriceDaily,
     Symbol,
 )
@@ -44,6 +46,8 @@ FLOW_DAYS = 60
 # 종목 상세의 실적 표에 싣는 기간 수와 공시 목록의 건수
 EARNINGS_PERIODS = 8
 DISCLOSURE_LIMIT = 20
+# 종목 상세의 뉴스 목록의 건수
+NEWS_LIMIT = 20
 # 대시보드의 최근 공시 구역에 싣는 건수
 DASHBOARD_DISCLOSURE_LIMIT = 10
 # 관리의 알림 화면에 싣는 발송 기록의 건수
@@ -521,6 +525,78 @@ def disclosure_counts(
         .group_by(Disclosure.symbol_id)
     )
     return {symbol_id: count for symbol_id, count in rows}
+
+
+def recent_news(session: Session, symbol_id: int, limit: int = NEWS_LIMIT) -> list[News]:
+    """종목 하나의 최근 뉴스 `limit`건. 게시 시각이 늦은 것부터다."""
+    return list(
+        session.scalars(
+            select(News)
+            .where(News.symbol_id == symbol_id)
+            .order_by(News.published_at.desc(), News.id.desc())
+            .limit(limit)
+        )
+    )
+
+
+def latest_summary(session: Session, symbol_id: int) -> NewsSummary | None:
+    """종목 하나의 `date`가 가장 늦은 AI 요약. 요약이 없으면 `None`이다."""
+    return session.scalars(
+        select(NewsSummary)
+        .where(NewsSummary.symbol_id == symbol_id)
+        .order_by(NewsSummary.date.desc())
+        .limit(1)
+    ).first()
+
+
+def news_counts(
+    session: Session, symbol_ids: Collection[int], start: dt.datetime, end: dt.datetime
+) -> dict[int, int]:
+    """종목별로 `start` 이상 `end` 미만에 게시된 저장 뉴스의 수. 뉴스가 없는 종목은 빠진다."""
+    rows = session.execute(
+        select(News.symbol_id, func.count())
+        .where(
+            News.symbol_id.in_(symbol_ids),
+            News.published_at >= start,
+            News.published_at < end,
+        )
+        .group_by(News.symbol_id)
+    )
+    return {symbol_id: count for symbol_id, count in rows}
+
+
+def next_earnings(
+    session: Session, symbol_ids: Collection[int], as_of: dt.date
+) -> dict[int, Event]:
+    """종목별 다음 실적 발표. 그런 이벤트가 없는 종목은 빠진다.
+
+    켜진 실적 이벤트 가운데 `date`가 `as_of` 이후(당일 포함)인 가장 이른 것이다.
+    `Event.date`는 그 지역의 현지 날짜다.
+    """
+    rows = session.scalars(
+        select(Event)
+        .where(
+            Event.symbol_id.in_(symbol_ids),
+            Event.category == EventCategory.EARNINGS,
+            Event.is_active,
+            Event.date >= as_of,
+        )
+        .order_by(Event.date.desc(), Event.id.desc())
+    )
+    # 늦은 것부터 덮어써서 종목마다 가장 이른 것이 남는다(같은 날이면 먼저 저장된 것)
+    return {event.symbol_id: event for event in rows if event.symbol_id is not None}
+
+
+def last_success_at(session: Session, job: str) -> dt.datetime | None:
+    """그 작업의 마지막 성공 실행이 시작된 시각(UTC). 성공한 적이 없으면 `None`이다.
+
+    놓친 작업을 찾을 때(`Scheduler.missed_jobs`)와 같은 기준이다.
+    """
+    return session.scalar(
+        select(func.max(CollectRun.started_at)).where(
+            CollectRun.job == job, CollectRun.status == RunStatus.SUCCESS
+        )
+    )
 
 
 def macro_series(session: Session, active_only: bool = True) -> list[MacroSeries]:

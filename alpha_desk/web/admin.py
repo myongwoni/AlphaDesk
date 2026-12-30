@@ -14,10 +14,15 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from alpha_desk import alerts, queries, routing
+from alpha_desk import alerts, queries, routing, settings
 from alpha_desk.adapters.discord import webhook_token
 from alpha_desk.collectors import IDENTIFIER_COLUMNS
-from alpha_desk.collectors.events import HORIZON_DAYS, MANUAL_SOURCE, disable_overlapped
+from alpha_desk.collectors.events import (
+    EARNINGS_SOURCE,
+    HORIZON_DAYS,
+    MANUAL_SOURCE,
+    disable_overlapped,
+)
 from alpha_desk.config import Config
 from alpha_desk.domain import (
     AdapterError,
@@ -56,6 +61,11 @@ KIND_LABELS = {SymbolKind.STOCK: "주식", SymbolKind.ETF: "ETF"}
 DISCLOSURE_JOBS = {Market.KR: "disclosures_kr", Market.US: "disclosures_us"}
 FINANCIALS_JOB = "financials"
 NAME_MAX_LENGTH = 50
+ALIASES_KEY = "news.aliases"
+ALIAS_MIN_LENGTH = 2
+ALIAS_MAX_LENGTH = 40
+ALIAS_MAX_COUNT = 10
+ALIAS_INPUT_LIMIT = 500  # 별칭 입력 칸 전체의 최대 글자 수. 넘으면 나누기 전에 거절한다
 # 결과 표시: (문구, 배지 종류)
 STATUS_BADGES = {
     RunStatus.RUNNING: ("실행 중", "warn"),
@@ -151,6 +161,7 @@ def _watchlist_page(
         "load_states": queries.load_states(session, symbols, running),
         "load_badges": LOAD_BADGES,
         "identifier_columns": IDENTIFIER_COLUMNS,
+        "aliases": settings.get(session, ALIASES_KEY),
         "counts": {
             market: sum(symbol.market == market for symbol in symbols) for market in MARKET_LABELS
         },
@@ -188,6 +199,24 @@ def _identifier_error(market: Market, identifier: str) -> str | None:
     if market == Market.US and int(identifier) == 0:
         return "SEC CIK는 0일 수 없습니다"
     return None
+
+
+def _parse_aliases(text: str) -> tuple[list[str], str | None]:
+    """쉼표로 나눈 별칭 목록과, 저장할 수 없으면 그 이유를 돌려준다.
+
+    앞뒤 공백을 떼고, 빈 항목과 대소문자만 다른 중복은 버린다(먼저 적은 것을 남긴다).
+    """
+    if len(text) > ALIAS_INPUT_LIMIT:
+        return [], f"별칭 입력은 {ALIAS_INPUT_LIMIT}자까지입니다"
+    aliases: dict[str, str] = {}
+    for alias in (part.strip() for part in text.split(",")):
+        if alias:
+            aliases.setdefault(alias.casefold(), alias)
+    if any(not ALIAS_MIN_LENGTH <= len(alias) <= ALIAS_MAX_LENGTH for alias in aliases.values()):
+        return [], f"별칭은 {ALIAS_MIN_LENGTH}~{ALIAS_MAX_LENGTH}자입니다"
+    if len(aliases) > ALIAS_MAX_COUNT:
+        return [], f"별칭은 종목당 {ALIAS_MAX_COUNT}개까지입니다"
+    return list(aliases.values()), None
 
 
 @router.get("")
@@ -327,6 +356,35 @@ def save_identifier(
     return _redirect("/admin/watchlist", f"{action}: {symbol.name} ({symbol.code})")
 
 
+@router.post("/watchlist/{symbol_id}/aliases", dependencies=[OriginCheck], response_model=None)
+def save_aliases(
+    symbol_id: int,
+    request: Request,
+    session: SessionDep,
+    aliases: Annotated[str, Form()] = "",
+) -> HTMLResponse | RedirectResponse:
+    symbol = session.get(Symbol, symbol_id)
+    # 뉴스는 주식만 수집하므로 ETF와 지수는 별칭도 받지 않는다
+    if symbol is None or not symbol.is_watch or symbol.kind != SymbolKind.STOCK:
+        raise HTTPException(404, f"별칭을 넣을 수 있는 관심종목이 아닙니다: {symbol_id}")
+    parsed, reason = _parse_aliases(aliases)
+    if reason is not None:
+        form = {"symbol_id": str(symbol.id), "aliases": aliases.strip()[:ALIAS_INPUT_LIMIT]}
+        errors = {"aliases": f"{reason}: {symbol.name} ({symbol.code})"}
+        return _watchlist_page(request, session, form=form, errors=errors)
+    # 이 종목의 항목만 바꾼다. 수집은 돌리지 않고 다음 `news` 실행부터 쓰인다
+    saved = settings.get(session, ALIASES_KEY)
+    key = f"{symbol.market}:{symbol.code}"
+    if parsed:
+        saved[key] = parsed
+    else:
+        saved.pop(key, None)  # 빈 값은 지운다
+    settings.put(session, ALIASES_KEY, saved)
+    session.commit()
+    action = f"별칭을 저장했습니다({', '.join(parsed)})" if parsed else "별칭을 지웠습니다"
+    return _redirect("/admin/watchlist", f"뉴스 {action}: {symbol.name} ({symbol.code})")
+
+
 # --- 이벤트 ---
 
 
@@ -397,6 +455,7 @@ def _events_page(
         "importances": IMPORTANCE_LABELS,
         "sources": SOURCE_LABELS,
         "manual": MANUAL_SOURCE,
+        "earnings": EARNINGS_SOURCE,
         "high": Importance.HIGH,
         "notice": notice,
         "form": form or {"related": []},

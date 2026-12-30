@@ -129,7 +129,7 @@ def test_dashboard_table_shows_figures(app: FastAPI, client: TestClient) -> None
     _add_flow(app, "000010", DAY - dt.timedelta(days=1), -999 * EOK, 999 * EOK)
     _add_flow(app, "000010", DAY, 3210 * EOK, -40 * EOK)
     page = client.get("/").text
-    assert _cells(page, "예시조선") == ["412,500", "+3.13%", "2.3배", "+3,210", "-40", "0", "-"]
+    assert _cells(page, "예시조선") == ["412,500", "+3.13%", "2.3배", "+3,210", "-40", "0", "0"]
     assert 'href="/symbols/KR/000010"' in page
     # 3.125%는 사사오입으로 3.13%다
     assert '<td class="num up" data-sort="3.125">+3.13%</td>' in page
@@ -144,10 +144,10 @@ def test_dashboard_table_without_enough_bars_shows_dash(app: FastAPI, client: Te
     _add_bars(app, "000020", [(71200, 500)])
     _add_bars(app, "000030", [(100, 1000)] * 19 + [(99, 3000)])
     page = client.get("/").text
-    assert _cells(page, "일봉없음") == ["-", "-", "-", "-", "-", "0", "-"]
-    assert _cells(page, "봉하나") == ["71,200", "-", "-", "-", "-", "0", "-"]
+    assert _cells(page, "일봉없음") == ["-", "-", "-", "-", "-", "0", "0"]
+    assert _cells(page, "봉하나") == ["71,200", "-", "-", "-", "-", "0", "0"]
     # 이전 봉이 19개뿐이면 등락률만 나온다
-    assert _cells(page, "봉스물") == ["99", "-1.00%", "-", "-", "-", "0", "-"]
+    assert _cells(page, "봉스물") == ["99", "-1.00%", "-", "-", "-", "0", "0"]
 
 
 def test_dashboard_table_uses_21st_bar_and_previous_20_average(
@@ -295,7 +295,7 @@ def test_dashboard_us_shows_dollar_price_without_flows(app: FastAPI, client: Tes
     _add_symbol(app, Market.US, "AAPL", "Apple")
     _add_bars(app, "AAPL", [(250.0, 100), (1255.5, 100)])
     page = client.get("/?market=US").text
-    assert _cells(page, "Apple") == ["1,255.50", "+402.20%", "-", "0", "-"]
+    assert _cells(page, "Apple") == ["1,255.50", "+402.20%", "-", "0", "0"]
     assert "S&amp;P 500" in page and "나스닥" in page and "다우" in page
     assert "KOSPI" not in page
 
@@ -342,9 +342,9 @@ def test_symbol_page_shows_summary_and_chart(app: FastAPI, client: TestClient) -
     for key in ("foreign_net", "institution_net", "individual_net"):
         assert page.count(f'data-flow="{key}"') == 1 and f'data-flow="{key}"' in folded
     assert "3개월" in page and "1년" in page and "5년" in page
-    # 관심종목인 주식에는 실적과 공시 구역이 있다. 뉴스는 M6에 둔다
-    assert "실적" in page and "공시" in page and "뉴스" not in page
-    order = [page.index(mark) for mark in ("요약", 'id="price-chart"', "수급", "실적", "공시")]
+    # 관심종목인 주식에는 실적, 공시, 뉴스 구역이 있다
+    marks = ("요약", 'id="price-chart"', "수급", "실적", "공시", "뉴스")
+    order = [page.index(mark) for mark in marks]
     assert order == sorted(order)
 
 
@@ -1035,7 +1035,8 @@ def test_symbol_page_company_sections_without_data_show_note(
         page = client.get(path).text
         assert EMPTY_NOTE in _section(page, "earnings")
         assert EMPTY_NOTE in _section(page, "disclosures")
-        assert page.count(EMPTY_NOTE) == 2 and "<table" not in page and "<li>" not in page
+        assert EMPTY_NOTE in _section(page, "news")
+        assert page.count(EMPTY_NOTE) == 3 and "<table" not in page and "<li>" not in page
 
 
 def test_financial_filters_round_half_up() -> None:
@@ -1179,14 +1180,14 @@ def test_dashboard_new_disclosure_count_many_zero_and_dash(
     # 주식이 아닌 종목은 행이 있어도 세지 않는다
     _add_disclosure(app, "069500", "etf", "공시", KST_24)
     page = client.get("/").text
-    assert _cells(page, "공시셋")[5:] == ["3", "-"]
-    assert _cells(page, "공시없음")[5:] == ["0", "-"]
+    assert _cells(page, "공시셋")[5:] == ["3", "0"]
+    assert _cells(page, "공시없음")[5:] == ["0", "0"]
     assert _cells(page, "예시ETF")[5:] == ["-", "-"]
     # 정렬 값은 숫자이고, 값이 없는 칸은 비워 맨 뒤로 보낸다. 0건은 흐리게 적는다
     assert '<td class="num" data-sort="3">3</td>' in page
     assert '<td class="num flat" data-sort="0">0</td>' in page
-    # 일봉이 없는 세 줄의 시세 다섯 칸과 뉴스 칸, 그리고 ETF의 공시 칸
-    assert page.count('<td class="num flat" data-sort="">-</td>') == 3 * 6 + 1
+    # 일봉이 없는 세 줄의 시세 다섯 칸, 그리고 ETF의 공시 칸과 뉴스 칸
+    assert page.count('<td class="num flat" data-sort="">-</td>') == 3 * 5 + 2
 
 
 def test_dashboard_new_disclosure_count_uses_korean_dates(app: FastAPI, client: TestClient) -> None:
@@ -1222,7 +1223,7 @@ def test_dashboard_new_disclosure_count_us_market(app: FastAPI, client: TestClie
         app, "AAPL", "u1", "Current report", KST_24 - dt.timedelta(hours=17, minutes=30)
     )
     _add_disclosure(app, "AAPL", "u2", "Old report", KST_22 + dt.timedelta(hours=6, minutes=30))
-    assert _cells(client.get("/?market=US").text, "Apple")[3:] == ["1", "-"]
+    assert _cells(client.get("/?market=US").text, "Apple")[3:] == ["1", "0"]
 
 
 def test_disclosure_counts_and_market_disclosures_query(app: FastAPI) -> None:
@@ -1257,5 +1258,5 @@ def test_dashboard_same_disclosure_of_two_symbols_shows_and_counts_per_symbol(
         ("26/12/23", "/symbols/US/GOOGL", "Alphabet A", "Current report"),
     ]
     # 신규 공시 수도 종목마다 센다
-    assert _cells(page, "Alphabet A")[3:] == ["1", "-"]
-    assert _cells(page, "Alphabet C")[3:] == ["1", "-"]
+    assert _cells(page, "Alphabet A")[3:] == ["1", "0"]
+    assert _cells(page, "Alphabet C")[3:] == ["1", "0"]

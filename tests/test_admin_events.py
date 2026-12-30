@@ -299,6 +299,15 @@ def test_edit_form_shows_current_values(app: FastAPI, client: TestClient) -> Non
     auto = client.get(f"/admin/events?edit={auto_id}").text
     auto_form = auto.split('id="edit-event"')[1].split("</section>")[0]
     assert 'name="date"' not in auto_form and "27/01/13 (수)" in auto_form
+    assert "날짜가 달라졌으면 끄고 직접 등록합니다" in auto_form
+    # 실적 발표일은 수집이 날짜를 고치므로 끄고 직접 등록하라고 안내하지 않는다
+    earnings_id = _add_event(
+        app, dt.date(2027, 1, 28), "Apple Inc. 실적 발표", source="finnhub", category="earnings"
+    )
+    earnings = client.get(f"/admin/events?edit={earnings_id}").text
+    earnings_form = earnings.split('id="edit-event"')[1].split("</section>")[0]
+    assert "실적 발표일이 달라지면 수집이 날짜를 고칩니다" in earnings_form
+    assert "끄고 직접 등록합니다" not in earnings_form
     assert client.get("/admin/events?edit=9999").status_code == 404
 
 

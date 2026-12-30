@@ -1,0 +1,8 @@
+{
+ "earningsCalendar": [
+  {"symbol": "AAPL", "date": "2027-11-01", "hour": "amc", "quarter": 4, "year": 2027, "epsEstimate": 2.2264, "epsActual": null, "revenueEstimate": 126692925887, "revenueActual": null},
+  {"symbol": "AAPL", "date": "2027-07-28", "hour": "", "quarter": 3, "year": 2027, "epsEstimate": 2.1125, "epsActual": null, "revenueEstimate": 122771977588, "revenueActual": null},
+  {"symbol": "AAPL", "date": "2027-04-28", "hour": "", "quarter": 2, "year": 2027, "epsEstimate": 2.1974, "epsActual": null, "revenueEstimate": 126460172577, "revenueActual": null},
+  {"symbol": "AAPL", "date": "2027-01-27", "hour": "", "quarter": 1, "year": 2027, "epsEstimate": 2.9602, "epsActual": null, "revenueEstimate": 159589200612, "revenueActual": null}
+ ]
+}

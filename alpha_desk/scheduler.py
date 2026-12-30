@@ -15,7 +15,7 @@ from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from alpha_desk import alerts, settings
+from alpha_desk import alerts, briefing, routing, settings
 from alpha_desk.collectors import (
     KST,
     JobContext,
@@ -27,10 +27,11 @@ from alpha_desk.collectors import (
     format_changes_from,
     macro,
     merge_results,
+    news,
     prices,
 )
 from alpha_desk.domain import AdapterError, ErrorKind, FormatChangedError, Market, RunStatus
-from alpha_desk.models import CollectRun
+from alpha_desk.models import CollectRun, News
 
 logger = logging.getLogger(__name__)
 
@@ -101,13 +102,24 @@ def delete_old_runs(session: Session, days: int, now: dt.datetime) -> int:
     return result.rowcount
 
 
+def delete_old_news(session: Session, days: int, now: dt.datetime) -> int:
+    """게시된 지 `days`일이 지난 뉴스를 지우고 지운 건수를 돌려준다. AI 요약은 지우지 않는다."""
+    result = session.execute(delete(News).where(News.published_at < now - dt.timedelta(days=days)))
+    return result.rowcount
+
+
 def cleanup(context: JobContext) -> JobResult:
-    """수집 이력 정리. 보관 일수가 설정되지 않았으면 지우지 않는다."""
+    """수집 이력과 뉴스 정리. 보관 일수가 설정되지 않은(`null`) 것은 지우지 않는다."""
+    now = dt.datetime.now(dt.UTC)
+    deleted = 0
     with context.session_factory() as session:
-        days = settings.get(session, "retention.collect_run_days")
-        if days is None:
-            return JobResult()
-        deleted = delete_old_runs(session, days, dt.datetime.now(dt.UTC))
+        for key, delete_old in (
+            ("retention.collect_run_days", delete_old_runs),
+            ("retention.news_days", delete_old_news),
+        ):
+            days = settings.get(session, key)
+            if days is not None:
+                deleted += delete_old(session, days, now)
         session.commit()
     return JobResult(row_count=deleted)
 
@@ -176,6 +188,26 @@ def collect_events(context: JobContext) -> JobResult:
     return events.collect(context, dt.datetime.now(dt.UTC))
 
 
+def collect_news(context: JobContext) -> JobResult:
+    """뉴스 수집. 두 시장을 함께 받는다."""
+    return news.collect(context, dt.datetime.now(dt.UTC))
+
+
+def _summarize_news(context: JobContext, market: Market) -> JobResult:
+    """그 시장의 뉴스를 AI로 요약한다. AI 어댑터가 없거나 미설정이면 건너뛴다."""
+    return briefing.summarize_news(context, market, dt.datetime.now(dt.UTC), routing.text_writer())
+
+
+def briefing_kr(context: JobContext) -> JobResult:
+    """국장 뉴스 요약. 장 마감 뒤 저녁 뉴스 수집(18:00) 다음에 만든다."""
+    return _summarize_news(context, Market.KR)
+
+
+def briefing_us(context: JobContext) -> JobResult:
+    """미장 뉴스 요약. 미국 장이 끝난 한국시간 아침, 뉴스 수집(07:00) 다음에 만든다."""
+    return _summarize_news(context, Market.US)
+
+
 JOBS: tuple[Job, ...] = (
     Job("collect_kr", "국내 수집", collect_kr, Schedule(dt.time(18, 0), "mon-fri")),
     Job("collect_us", "미국 수집", collect_us, Schedule(dt.time(7, 30), "tue-sat")),
@@ -192,7 +224,11 @@ JOBS: tuple[Job, ...] = (
     # 아침에는 미국 지표의 전날 값을, 저녁에는 한국 지표의 그날 값을 받는다
     Job("macro", "거시지표", collect_macro, Schedule((dt.time(7, 30), dt.time(18, 0)))),
     Job("events", "이벤트", collect_events, Schedule(dt.time(7, 0))),
-    Job("cleanup", "수집 이력 정리", cleanup, Schedule(dt.time(4, 0))),
+    Job("news", "뉴스", collect_news, Schedule((dt.time(7, 0), dt.time(12, 0), dt.time(18, 0)))),
+    # 이름은 `briefing.BRIEFING_JOBS`와 같아야 한다(요약이 마지막 성공 시각을 이 이름으로 찾는다)
+    Job("briefing_kr", "국장 뉴스 요약", briefing_kr, Schedule(dt.time(19, 0), "mon-fri")),
+    Job("briefing_us", "미장 뉴스 요약", briefing_us, Schedule(dt.time(8, 0), "tue-sat")),
+    Job("cleanup", "이력·뉴스 정리", cleanup, Schedule(dt.time(4, 0))),
 )
 
 

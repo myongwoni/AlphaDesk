@@ -55,7 +55,7 @@
           {# 급등락 알림 기준을 넘은 종목은 줄 배경을 옅게 칠하고 등락률을 굵게 적는다 #}
           {% set big = quote.symbol.id in big_moves %}
           <tr{% if big %} class="hl"{% endif %}>
-            <td data-sort="{{ quote.symbol.name }}"><a href="/symbols/{{ quote.symbol.market }}/{{ quote.symbol.code }}">{{ quote.symbol.name }}</a><span class="sub">{{ quote.symbol.code }}</span></td>
+            <td data-sort="{{ quote.symbol.name }}"><a href="/symbols/{{ quote.symbol.market }}/{{ quote.symbol.code }}">{{ quote.symbol.name }}</a><span class="sub">{{ quote.symbol.code }}</span>{% if quote.symbol.id in earnings_soon %} <span class="badge new">{{ earnings_soon[quote.symbol.id] }}</span>{% endif %}</td>
             {{ num(quote.close|price(quote.symbol), quote.close) }}
             {{ num(quote.change_pct|pct, quote.change_pct, quote.change_pct|direction ~ (" big" if big else "")) }}
             {{ num(quote.volume_ratio|ratio, quote.volume_ratio) }}
@@ -63,10 +63,10 @@
             {{ num(quote.foreign_net|eok, quote.foreign_net, quote.foreign_net|eok_direction) }}
             {{ num(quote.institution_net|eok, quote.institution_net, quote.institution_net|eok_direction) }}
             {% endif %}
-            {# 공시를 수집하지 않는 종목은 값이 없다. 0건은 흐리게 적는다 #}
-            {% set filings = new_disclosures.get(quote.symbol.id) %}
-            {{ num("-" if filings is none else filings, filings, "" if filings else "flat") }}
-            {{ num("-", none) }}
+            {# 공시와 뉴스를 수집하지 않는 종목은 값이 없다. 0건은 흐리게 적는다 #}
+            {% for count in (new_disclosures.get(quote.symbol.id), news_counts.get(quote.symbol.id)) %}
+            {{ num("-" if count is none else count, count, "" if count else "flat") }}
+            {% endfor %}
           </tr>
           {% endfor %}
         </tbody>

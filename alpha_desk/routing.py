@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Callable
+from typing import cast
 
 from sqlalchemy.orm import Session
 
@@ -12,14 +13,17 @@ from alpha_desk.adapters.dart import DartAdapter
 from alpha_desk.adapters.discord import DiscordAdapter
 from alpha_desk.adapters.ecos import EcosAdapter
 from alpha_desk.adapters.edgar import EdgarAdapter
+from alpha_desk.adapters.finnhub import FinnhubAdapter
 from alpha_desk.adapters.fred import FredAdapter
+from alpha_desk.adapters.gemini import GeminiAdapter
 from alpha_desk.adapters.goldapi import GoldApiAdapter
 from alpha_desk.adapters.kiwoom import KiwoomAdapter
+from alpha_desk.adapters.naver import NaverAdapter
 from alpha_desk.adapters.telegram import TelegramAdapter
 from alpha_desk.adapters.yahoo import YahooAdapter
 from alpha_desk.config import Config
 from alpha_desk.domain import DataKind, Market, SymbolKind
-from alpha_desk.ports import Adapter
+from alpha_desk.ports import Adapter, TextWriter
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +38,17 @@ ADAPTER_FACTORIES: list[Callable[[Config], Adapter]] = [
     GoldApiAdapter,
     BlsAdapter,
     BeaAdapter,
+    NaverAdapter,
+    FinnhubAdapter,
+    GeminiAdapter,
     TelegramAdapter,
     DiscordAdapter,
 ]
 
 # 알림 채널의 어댑터 이름. 이 순서로 보낸다
 NOTIFIER_NAMES: tuple[str, ...] = ("telegram", "discord")
+# 문장을 쓰는 어댑터 이름. 하나뿐이고 다른 어댑터로 넘어가지 않는다
+TEXT_WRITER_NAME = "gemini"
 
 _adapters: dict[str, Adapter] = {}
 
@@ -67,6 +76,15 @@ def notifiers() -> list[Adapter]:
     """알림을 보낼 채널(`Notifier`). 등록되지 않았거나 설정되지 않은 채널은 건너뛴다."""
     found = [_adapters[name] for name in NOTIFIER_NAMES if name in _adapters]
     return [adapter for adapter in found if adapter.available()]
+
+
+def text_writer() -> TextWriter | None:
+    """문장을 쓸 어댑터(`TextWriter`). 등록되지 않았거나 설정되지 않았으면 `None`이다."""
+    adapter = _adapters.get(TEXT_WRITER_NAME)
+    if adapter is None or not adapter.available():
+        return None
+    # 이 이름으로 등록한 어댑터는 문장 작성을 구현한다
+    return cast(TextWriter, adapter)
 
 
 def route(session: Session, data_kind: DataKind, market: Market, kind: SymbolKind) -> list[Adapter]:

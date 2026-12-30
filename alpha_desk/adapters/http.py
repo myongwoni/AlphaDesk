@@ -45,6 +45,8 @@ class HttpCaller:
         *,
         secrets: Iterable[str] = (),
         no_retry_statuses: Collection[int] = (),
+        timeout: float = TIMEOUT_SECONDS,
+        retry_delays: tuple[float, ...] = RETRY_DELAYS,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
@@ -53,12 +55,17 @@ class HttpCaller:
 
         한도가 아주 작거나(gold-api) 자동 요청을 차단하는(BLS) 제공자는 429를 다시 부르지 않는다.
         이 코드의 응답은 다른 응답처럼 그대로 돌려주고 판정은 어댑터가 한다.
+
+        `timeout`은 호출 한 번의 제한 시간(초), `retry_delays`는 다시 부르기 전에 쉬는 시간이다.
+        글을 만드는 데 오래 걸리고 한 번만 불러야 하는 제공자(Gemini)는 제한 시간을 늘리고
+        `retry_delays=()`로 재시도를 끈다.
         """
         self.adapter = adapter
         self._min_interval = min_interval
         self._no_retry_statuses = frozenset(no_retry_statuses)
+        self._retry_delays = tuple(retry_delays)
         self._secrets = {secret for secret in secrets if secret}
-        self._client = httpx.Client(timeout=TIMEOUT_SECONDS, transport=transport)
+        self._client = httpx.Client(timeout=timeout, transport=transport)
         self._sleep = sleep
         self._clock = clock
         self._lock = threading.Lock()
@@ -100,6 +107,8 @@ class HttpCaller:
     ) -> httpx.Response:
         """한 번 호출한다. 네트워크 오류, 시간 초과, HTTP 429, 5xx는 재시도한다.
 
+        만들 때 `retry_delays=()`를 줬으면 다시 부르지 않고 바로 `TemporaryError`를 낸다.
+
         만들 때 `no_retry_statuses`로 정한 상태 코드는 재시도하지 않고 그대로 돌려준다.
 
         응답을 풀지 못하거나 리다이렉트가 끝나지 않는 등 httpx의 다른 요청 오류도 재시도한다.
@@ -108,7 +117,7 @@ class HttpCaller:
         어댑터가 알려 주는 함수다. 재시도가 끝나도 실패하면 `TemporaryError`를 낸다.
         그 밖의 응답은 상태 코드와 관계없이 그대로 돌려주고 판정은 어댑터가 한다.
         """
-        for delay in (*RETRY_DELAYS, None):
+        for delay in (*self._retry_delays, None):
             self._wait_turn()
             raw = None
             try:
@@ -132,6 +141,7 @@ class HttpCaller:
                 break
             logger.warning("%s %s: %s, %.0f초 뒤 재시도", self.adapter, operation, cause, delay)
             self._sleep(delay)
-        raise TemporaryError(
-            self.adapter, operation, f"{len(RETRY_DELAYS)}회 재시도 후 실패: {cause}", raw
-        )
+        retries = len(self._retry_delays)
+        if retries:
+            cause = f"{retries}회 재시도 후 실패: {cause}"
+        raise TemporaryError(self.adapter, operation, cause, raw)

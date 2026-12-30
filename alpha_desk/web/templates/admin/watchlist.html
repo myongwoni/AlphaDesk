@@ -36,7 +36,7 @@
     </form>
     <p class="note">등록하면 과거 5년 치 일봉을 받기 시작합니다. 이름을 비워 두면 종목 코드로 찾아 채웁니다. ETF는 일봉만 받으며 대개 이름을 직접 넣어야 합니다.</p>
     {% for field, reason in errors.items() %}
-    <p class="error-box">{{ {"market": "시장", "kind": "종류", "code": "코드", "name": "이름", "identifier": "공시 식별자"}[field] }}: {{ reason }}</p>
+    <p class="error-box">{{ {"market": "시장", "kind": "종류", "code": "코드", "name": "이름", "identifier": "공시 식별자", "aliases": "뉴스 별칭"}[field] }}: {{ reason }}</p>
     {% endfor %}
   </section>
 
@@ -45,13 +45,15 @@
     {% if symbols %}
     <div class="table-wrap">
       <table class="data">
-        <thead><tr><th>시장</th><th>종목</th><th>일봉 출처</th><th>적재</th><th>공시 식별자</th><th>상태</th><th></th></tr></thead>
+        <thead><tr><th>시장</th><th>종목</th><th>일봉 출처</th><th>적재</th><th>공시 식별자</th><th>뉴스 별칭</th><th>상태</th><th></th></tr></thead>
         <tbody>
           {% for symbol in symbols %}
           {% set off = " class=\"flat\""|safe if not symbol.is_active else "" %}
           {% set load = load_states[symbol.id] %}
           {# 틀려서 저장하지 않은 값은 그 행에 그대로 남긴다 #}
-          {% set identifier = form.identifier if form.symbol_id == symbol.id|string else symbol[identifier_columns[symbol.market]] or "" %}
+          {% set entered = form if form.symbol_id == symbol.id|string else {} %}
+          {% set identifier = entered.identifier if "identifier" in entered else symbol[identifier_columns[symbol.market]] or "" %}
+          {% set alias_text = entered.aliases if "aliases" in entered else aliases.get(symbol.market ~ ":" ~ symbol.code, [])|join(", ") %}
           <tr>
             <td>{{ markets[symbol.market] }}</td>
             <td{{ off }}>{{ symbol.name }}<span class="sub">{{ symbol.code }}{% if symbol.kind in kinds and symbol.kind != "stock" %} · {{ kinds[symbol.kind] }}{% endif %}</span></td>
@@ -63,6 +65,16 @@
                 <button class="btn small" type="submit">저장</button>
               </form>
             </td>
+            {% if symbol.kind == "stock" %}
+            <td>
+              <form method="post" action="/admin/watchlist/{{ symbol.id }}/aliases">
+                <input type="text" name="aliases" value="{{ alias_text }}" placeholder="-" size="16" aria-label="{{ symbol.name }} 뉴스 별칭" title="기사가 쓰는 다른 이름. 쉼표로 나눠 10개까지">
+                <button class="btn small" type="submit">저장</button>
+              </form>
+            </td>
+            {% else %}
+            <td class="flat">-</td>
+            {% endif %}
             <td{{ off }}>{{ "켜짐" if symbol.is_active else "꺼짐" }}</td>
             <td class="num">
               <form method="post" action="/admin/watchlist/{{ symbol.id }}/toggle">
@@ -74,7 +86,7 @@
         </tbody>
       </table>
     </div>
-    <p class="note">종목은 지우지 않고 끈다. 꺼도 수집한 데이터는 남는다. 공시 식별자(국장은 DART 고유번호, 미장은 SEC CIK)는 수집할 때 채워지며, 찾지 못하면 직접 넣는다.</p>
+    <p class="note">종목은 지우지 않고 끈다. 꺼도 수집한 데이터는 남는다. 공시 식별자(국장은 DART 고유번호, 미장은 SEC CIK)는 수집할 때 채워지며, 찾지 못하면 직접 넣는다. 뉴스 별칭은 기사가 종목을 다르게 부를 때(현대자동차 → 현대차) 쉼표로 나눠 적으며, 다음 뉴스 수집부터 쓰인다.</p>
     {% else %}
     <p class="note">등록한 관심종목이 없습니다. 위에서 시장, 코드, 이름을 넣어 등록하세요.</p>
     {% endif %}

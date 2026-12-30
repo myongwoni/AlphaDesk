@@ -1,15 +1,16 @@
 import datetime as dt
+import json
 import logging
 import threading
 import time
 from collections.abc import Callable
 
 import pytest
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from alpha_desk import alerts, queries, routing, settings
-from alpha_desk.collectors import FormatChange, disclosures, flows, prices
+from alpha_desk import alerts, briefing, queries, routing, settings
+from alpha_desk.collectors import FormatChange, disclosures, flows, news, prices
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
 from alpha_desk.domain import (
@@ -18,10 +19,12 @@ from alpha_desk.domain import (
     FormatChangedError,
     Market,
     Message,
+    NotSupportedError,
     RunStatus,
+    SymbolKind,
     TemporaryError,
 )
-from alpha_desk.models import CollectRun
+from alpha_desk.models import CollectRun, News, NewsSummary, Symbol
 from alpha_desk.scheduler import (
     JOBS,
     KST,
@@ -31,9 +34,13 @@ from alpha_desk.scheduler import (
     JobResult,
     Schedule,
     Scheduler,
+    briefing_kr,
+    briefing_us,
     cleanup,
     collect_kr,
+    collect_news,
     collect_us,
+    delete_old_news,
     delete_old_runs,
     disclosures_kr,
     disclosures_us,
@@ -745,8 +752,358 @@ def test_job_table_has_collect_jobs_and_daily_cleanup() -> None:
         ("financials", "재무", Schedule(dt.time(9, 0), "sat")),
         ("macro", "거시지표", Schedule((dt.time(7, 30), dt.time(18, 0)))),
         ("events", "이벤트", Schedule(dt.time(7, 0))),
-        ("cleanup", "수집 이력 정리", DAILY_4AM),
+        ("news", "뉴스", Schedule((dt.time(7, 0), dt.time(12, 0), dt.time(18, 0)))),
+        ("briefing_kr", "국장 뉴스 요약", Schedule(dt.time(19, 0), "mon-fri")),
+        ("briefing_us", "미장 뉴스 요약", Schedule(dt.time(8, 0), "tue-sat")),
+        ("cleanup", "이력·뉴스 정리", DAILY_4AM),
     ]
+
+
+# --- 뉴스, 뉴스 요약 ---
+
+
+def test_news_and_briefing_jobs_fire_on_schedule() -> None:
+    schedules = {job.name: job.schedule for job in JOBS}
+    assert schedules["news"].label() == "매일 07:00, 12:00, 18:00"
+    assert schedules["briefing_kr"].label() == "mon-fri 19:00"
+    assert schedules["briefing_us"].label() == "tue-sat 08:00"
+    friday = dt.datetime(2026, 1, 2, 12, 30, tzinfo=KST)
+    # 뉴스는 주말에도 받는다. 요약은 그 시장의 수집(국내 18:00, 미국 07:30)과 뉴스 수집 뒤다
+    assert _fire_times(schedules["news"], friday, 3) == ["Fri 18:00", "Sat 07:00", "Sat 12:00"]
+    assert _fire_times(schedules["briefing_kr"], friday, 2) == ["Fri 19:00", "Mon 19:00"]
+    assert _fire_times(schedules["briefing_us"], friday, 2) == ["Sat 08:00", "Tue 08:00"]
+
+
+def test_briefing_job_names_match_briefing_module() -> None:
+    # 요약이 기준 시각(마지막 성공 실행)을 이 이름으로 찾는다
+    funcs = {job.name: job.func for job in JOBS}
+    assert funcs[briefing.BRIEFING_JOBS[Market.KR]] is briefing_kr
+    assert funcs[briefing.BRIEFING_JOBS[Market.US]] is briefing_us
+
+
+def test_news_job_collects_with_aware_now(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext
+) -> None:
+    seen: list[dt.datetime] = []
+
+    def collect(_context: JobContext, now: dt.datetime) -> JobResult:
+        seen.append(now)
+        return JobResult(row_count=7, adapters=("naver", "finnhub"))
+
+    monkeypatch.setattr(news, "collect", collect)
+    assert collect_news(context) == JobResult(row_count=7, adapters=("naver", "finnhub"))
+    assert len(seen) == 1 and seen[0].utcoffset() == dt.timedelta(0)
+
+
+class _FakeWriter:
+    """`gemini` 이름으로 등록하는 가짜 문장 어댑터. 받은 글을 적어 두고 정해 둔 대로 답한다."""
+
+    name = "gemini"
+    model = "gemini-helium"
+
+    def __init__(self, reply: str = "", error: Exception | None = None) -> None:
+        self.reply, self.error = reply, error
+        self.prompts: list[str] = []
+        self.configured = True
+
+    def available(self) -> bool:
+        return self.configured
+
+    def check(self) -> None:
+        return None
+
+    def write(self, prompt: str, *, system: str | None = None, schema: object = None) -> str:
+        self.prompts.append(prompt)
+        if self.error is not None:
+            raise self.error
+        return self.reply
+
+
+def _register_writer(
+    monkeypatch: pytest.MonkeyPatch, config: Config, writer: _FakeWriter
+) -> _FakeNotifier:
+    """가짜 문장 어댑터와 알림 채널(telegram)을 등록하고 알림 채널을 돌려준다."""
+    notifier = _FakeNotifier("telegram")
+    monkeypatch.setattr(
+        routing, "ADAPTER_FACTORIES", [lambda _config: writer, lambda _config: notifier]
+    )
+    routing.register_adapters(config)
+    return notifier
+
+
+def _add_watch_news(session: Session, market: Market, code: str, name: str) -> Symbol:
+    """관심종목(주식) 하나와 방금 게시된 뉴스 한 건."""
+    currency = "KRW" if market == Market.KR else "USD"
+    symbol = Symbol(
+        market=market, code=code, name=name, kind=SymbolKind.STOCK, currency=currency, is_watch=True
+    )
+    session.add(symbol)
+    session.flush()
+    _add_news(session, symbol.id, dt.datetime.now(dt.UTC) - dt.timedelta(hours=1))
+    return symbol
+
+
+def _add_news(session: Session, symbol_id: int, published_at: dt.datetime, key: str = "a") -> None:
+    session.add(
+        News(
+            symbol_id=symbol_id,
+            url=f"https://example.com/{key}",
+            title=f"기사 {key}",
+            publisher="example.com",
+            published_at=published_at,
+            snippet="",
+            collected_at=published_at,
+        )
+    )
+    session.commit()
+
+
+def _briefing_scheduler(context: JobContext) -> Scheduler:
+    return Scheduler(context, [job for job in JOBS if job.name.startswith("briefing_")])
+
+
+def test_briefing_jobs_summarize_own_market_and_record_success(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    _add_watch_news(session, Market.KR, "005930", "삼성전자")
+    _add_watch_news(session, Market.US, "AAPL", "Apple Inc.")
+    stocks = [
+        {"code": "005930", "summary": "국장 요약이다.", "sentiment": "positive"},
+        {"code": "AAPL", "summary": "미장 요약이다.", "sentiment": "negative"},
+    ]
+    writer = _FakeWriter(json.dumps({"stocks": stocks}, ensure_ascii=False))
+    _register_writer(monkeypatch, context.config, writer)
+    scheduler = _briefing_scheduler(context)
+
+    scheduler.run_job("briefing_kr")
+    scheduler.run_job("briefing_us")
+
+    # 시장마다 그 시장의 종목만 보낸다. 다른 시장의 답은 버리고 사유를 이력에 적는다
+    kr_prompt, us_prompt = writer.prompts
+    assert "삼성전자 (005930)" in kr_prompt and "AAPL" not in kr_prompt
+    assert "Apple Inc. (AAPL)" in us_prompt and "005930" not in us_prompt
+    kr, us = _runs(session)
+    assert (kr.job, kr.status, kr.row_count, kr.adapter) == (
+        "briefing_kr",
+        RunStatus.SUCCESS,
+        1,
+        "gemini",
+    )
+    assert (us.job, us.status, us.row_count, us.error_kind) == (
+        "briefing_us",
+        RunStatus.SUCCESS,
+        1,
+        None,
+    )
+    assert kr.error_message == "AI 요약 버림: AAPL(보내지 않은 코드)"
+    summaries = session.execute(select(NewsSummary.summary, NewsSummary.sentiment)).all()
+    assert sorted(summaries) == [("국장 요약이다.", "positive"), ("미장 요약이다.", "negative")]
+
+
+def test_briefing_job_without_configured_writer_is_skipped_as_success(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    _add_watch_news(session, Market.KR, "005930", "삼성전자")
+    writer = _FakeWriter()
+    writer.configured = False  # 키가 없는 상태
+    _register_writer(monkeypatch, context.config, writer)
+
+    _briefing_scheduler(context).run_job("briefing_kr")
+
+    (run,) = _runs(session)
+    assert (run.status, run.row_count, run.adapter, run.error_kind) == (
+        RunStatus.SUCCESS,
+        0,
+        None,
+        None,
+    )
+    assert writer.prompts == []
+
+
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [
+        (AuthError("gemini", "write", "키가 틀림"), ErrorKind.AUTH),
+        (NotSupportedError("gemini", "write", "없는 모델"), ErrorKind.NOT_SUPPORTED),
+        (TemporaryError("gemini", "write", "시간 초과"), ErrorKind.TEMPORARY),
+        (
+            FormatChangedError("gemini", "write", "본문 모양이 다름", raw_response="원본"),
+            ErrorKind.FORMAT_CHANGED,
+        ),
+    ],
+)
+def test_briefing_job_ai_failure_is_recorded_with_its_kind(
+    monkeypatch: pytest.MonkeyPatch,
+    context: JobContext,
+    session: Session,
+    error: Exception,
+    kind: ErrorKind,
+) -> None:
+    _add_watch_news(session, Market.KR, "005930", "삼성전자")
+    notifier = _register_writer(monkeypatch, context.config, _FakeWriter(error=error))
+
+    _briefing_scheduler(context).run_job("briefing_kr")
+
+    (run,) = _runs(session)
+    assert (run.status, run.error_kind, run.adapter, run.row_count) == (
+        RunStatus.FAILED,
+        kind,
+        "gemini",
+        0,
+    )
+    # 둘째 줄에 어댑터가 만든 원인이 남아 화면에서 왜 실패했는지 볼 수 있다
+    assert run.error_message == f"실패한 대상: gemini\nAI 요약 실패: {error.cause}"
+    assert session.scalars(select(NewsSummary)).all() == []
+    # 형식 변경일 때만 알린다. 그때는 원본 응답도 이력에 남는다
+    if kind == ErrorKind.FORMAT_CHANGED:
+        (message,) = notifier.sent
+        lines = [line for section in message.sections for line in section.lines]
+        text = "\n".join([message.title, *lines])
+        assert "gemini" in text and "국장 뉴스 요약" in text and "본문 모양이 다름" in text
+        assert run.raw_response == "원본"
+    else:
+        assert notifier.sent == []
+        assert run.raw_response is None
+
+
+def test_briefing_job_reply_without_stocks_is_format_changed(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    _add_watch_news(session, Market.US, "AAPL", "Apple Inc.")
+    notifier = _register_writer(monkeypatch, context.config, _FakeWriter('{"items": []}'))
+
+    _briefing_scheduler(context).run_job("briefing_us")
+
+    (run,) = _runs(session)
+    assert (run.status, run.error_kind, run.raw_response) == (
+        RunStatus.FAILED,
+        ErrorKind.FORMAT_CHANGED,
+        '{"items": []}',
+    )
+    assert len(notifier.sent) == 1
+
+
+def test_briefing_job_failed_run_keeps_news_for_next_run(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    # 실패한 실행은 기준 시각을 옮기지 않는다. 다음 실행이 같은 뉴스를 다시 보낸다
+    _add_watch_news(session, Market.KR, "005930", "삼성전자")
+    writer = _FakeWriter(error=TemporaryError("gemini", "write", "시간 초과"))
+    _register_writer(monkeypatch, context.config, writer)
+    scheduler = _briefing_scheduler(context)
+    scheduler.run_job("briefing_kr")
+    writer.error = None
+    stocks = [{"code": "005930", "summary": "요약이다.", "sentiment": "neutral"}]
+    writer.reply = json.dumps({"stocks": stocks}, ensure_ascii=False)
+    scheduler.run_job("briefing_kr")
+    scheduler.run_job("briefing_kr")  # 성공한 뒤에는 새 뉴스가 없어 부르지 않는다
+
+    assert len(writer.prompts) == 2 and writer.prompts[0] == writer.prompts[1]
+    assert [(run.status, run.row_count) for run in _runs(session)] == [
+        (RunStatus.FAILED, 0),
+        (RunStatus.SUCCESS, 1),
+        (RunStatus.SUCCESS, 0),
+    ]
+
+
+def test_slow_briefing_does_not_block_other_jobs(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    # AI 호출은 최대 180초다. 그동안 잠금은 그 작업에만 걸리고 DB 세션은 열려 있지 않다
+    _add_watch_news(session, Market.KR, "005930", "삼성전자")
+    started, release = threading.Event(), threading.Event()
+
+    class _SlowWriter(_FakeWriter):
+        def write(self, prompt: str, *, system: str | None = None, schema: object = None) -> str:
+            started.set()
+            release.wait(timeout=5)
+            return '{"stocks": []}'
+
+    _register_writer(monkeypatch, context.config, _SlowWriter())
+    jobs = [job for job in JOBS if job.name in ("briefing_kr", "cleanup")]
+    scheduler = Scheduler(context, jobs)
+    thread = threading.Thread(target=scheduler.run_job, args=("briefing_kr",))
+    thread.start()
+    try:
+        assert started.wait(timeout=5)
+        assert scheduler.running_jobs() == ["briefing_kr"]
+        assert scheduler.run_job("cleanup") is True  # DB에 쓰는 다른 작업이 바로 끝난다
+    finally:
+        release.set()
+        thread.join(timeout=5)
+    assert [(run.job, run.status) for run in _runs(session)] == [
+        ("briefing_kr", RunStatus.SUCCESS),
+        ("cleanup", RunStatus.SUCCESS),
+    ]
+
+
+def test_start_makes_up_missed_news_and_briefing_runs(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    # 등록된 어댑터가 없어 외부를 부르지 않는다. 처음 시작하면 세 작업이 한 번씩 실행된다
+    monkeypatch.setattr(routing, "ADAPTER_FACTORIES", [])
+    routing.register_adapters(context.config)
+    names = ("news", "briefing_kr", "briefing_us")
+    scheduler = Scheduler(context, [job for job in JOBS if job.name in names])
+    assert scheduler.missed_jobs(dt.datetime.now(dt.UTC)) == list(names)
+    scheduler.start(dt.datetime.now(dt.UTC))
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and len(_done_runs(session)) < 3:
+            time.sleep(0.05)
+    finally:
+        scheduler.shutdown(wait_seconds=5)
+    assert sorted(_done_runs(session)) == [(name, RunStatus.SUCCESS) for name in sorted(names)]
+
+
+# --- 뉴스 정리 ---
+
+
+def test_delete_old_news_uses_published_at_boundary(session: Session) -> None:
+    symbol = _add_watch_news(session, Market.KR, "005930", "삼성전자")
+    now = dt.datetime(2026, 12, 30, tzinfo=dt.UTC)
+    _add_news(session, symbol.id, now - dt.timedelta(days=90), key="경계")
+    assert delete_old_news(session, 90, now) == 0  # 꼭 90일 된 것은 남긴다
+    assert delete_old_news(session, 90, now + dt.timedelta(seconds=1)) == 1
+    assert session.scalars(select(News.title)).all() == ["기사 a"]
+
+
+def test_cleanup_deletes_old_news_and_keeps_summaries(
+    context: JobContext, session: Session
+) -> None:
+    symbol = _add_watch_news(session, Market.KR, "005930", "삼성전자")
+    now = dt.datetime.now(dt.UTC)
+    _add_news(session, symbol.id, now - dt.timedelta(days=91), key="지난")
+    _add_news(session, symbol.id, now - dt.timedelta(days=89), key="남는")
+    old_day = (now - dt.timedelta(days=200)).date()
+    session.add(
+        NewsSummary(
+            symbol_id=symbol.id, date=old_day, summary="요약", sentiment="neutral", model="m"
+        )
+    )
+    _add_run(session, RunStatus.SUCCESS, now - dt.timedelta(days=200))
+
+    # 기본값: 뉴스는 90일, 수집 이력은 지우지 않는다. 건수는 지운 뉴스의 수다
+    assert cleanup(context) == JobResult(row_count=1)
+    session.expire_all()
+    assert sorted(session.scalars(select(News.title))) == ["기사 a", "기사 남는"]
+    assert session.scalars(select(NewsSummary.date)).all() == [old_day]  # 요약은 지우지 않는다
+    assert len(_runs(session)) == 1
+
+
+def test_cleanup_without_news_retention_keeps_news(context: JobContext, session: Session) -> None:
+    symbol = _add_watch_news(session, Market.KR, "005930", "삼성전자")
+    now = dt.datetime.now(dt.UTC)
+    _add_news(session, symbol.id, now - dt.timedelta(days=400), key="오래된")
+    _add_run(session, RunStatus.SUCCESS, now - dt.timedelta(days=31))
+    settings.put(session, "retention.news_days", None)
+    settings.put(session, "retention.collect_run_days", 30)
+    session.commit()
+
+    # 뉴스는 남기고 수집 이력만 지운다. 두 보관 기간은 서로 상관없다
+    assert cleanup(context) == JobResult(row_count=1)
+    assert session.scalar(select(func.count()).select_from(News)) == 2
+    assert _runs(session) == []
 
 
 def test_macro_and_events_jobs_run_daily_and_missed_runs_are_made_up(
