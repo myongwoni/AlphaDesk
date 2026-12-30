@@ -1,0 +1,144 @@
+#!/bin/sh
+# Git commit-msg hook:
+# Conventional Commits 1.0.0 + Chris Beams 커밋 메시지 컨벤션 검증
+
+set -u
+
+MSG_FILE="${1:-}"
+if [ -z "$MSG_FILE" ] || [ ! -f "$MSG_FILE" ]; then
+    exit 0
+fi
+
+RED='\033[0;31m'
+YELLOW='\033[1;33m'
+RESET='\033[0m'
+
+fail() {
+    printf "%b[commit-msg 거절]%b %s\n" "$RED" "$RESET" "$1" >&2
+    if [ -n "${2:-}" ]; then
+        printf "  → %s\n" "$2" >&2
+    fi
+    printf "\n  [올바른 형식] <type>[optional scope][!]: <gitmoji> <description>\n" >&2
+    printf "  [예시]        feat(auth): ✨ OAuth2 로그인 지원 추가\n" >&2
+    printf "  [허용 타입]   feat(✨), fix(🐛), docs(📝), style(🎨), refactor(♻️), perf(⚡), test(✅), build(📦), ci(👷), chore(🔧), revert(⏪)\n" >&2
+    exit 1
+}
+
+# 글자 수 (UTF-8). wc -m 은 로캘에 따라 바이트를 세므로, 글자의 둘째 바이트부터(10xxxxxx)를 빼고 센다.
+char_count() {
+    printf "%s" "$1" | LC_ALL=C tr -d '\200-\277' | wc -c | tr -d ' '
+}
+
+# 주석(#) 및 scissors(# --- >8 ---) 이하 제거 (CR 문자도 함께 정리)
+CLEAN_MSG="$(awk '
+    /^# ------------------------ >8 ------------------------/ { exit }
+    /^#/ { next }
+    { sub(/\r$/, ""); print }
+' "$MSG_FILE")"
+
+# 선행 빈 줄 제거 후 전체가 비어있는지 확인
+TRIMMED="$(printf "%s\n" "$CLEAN_MSG" | awk 'NF { found=1 } found { print }')"
+if [ -z "$TRIMMED" ]; then
+    fail "커밋 메시지가 비어 있습니다."
+fi
+
+HEADER="$(printf "%s\n" "$TRIMMED" | sed -n '1p')"
+SECOND_LINE="$(printf "%s\n" "$TRIMMED" | sed -n '2p')"
+LINE_COUNT="$(printf "%s\n" "$TRIMMED" | wc -l | tr -d ' ')"
+
+# Git 자동 생성 특수 메시지는 허용
+case "$HEADER" in
+    "Merge "*|"Revert \""*|"fixup! "*|"squash! "*|"amend! "*)
+        exit 0
+        ;;
+esac
+
+# --- 1. Header 형식 검증 (<type>(<scope>)!: <gitmoji> <description>) ---
+HEADER_REGEX='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-zA-Z0-9._/-]+\))?(!)?: .+$'
+# LC_ALL=C: 바이트 단위로 비교한다. Windows(Git for Windows)의 grep은 UTF-8 로캘에서
+# 🐛 📝 💥 같은 4바이트 이모지가 든 줄을 이 정규식으로 매치하지 못한다.
+if ! printf "%s\n" "$HEADER" | LC_ALL=C grep -Eq "$HEADER_REGEX"; then
+    fail "제목(Header) 형식이 컨벤션에 맞지 않습니다: '$HEADER'" \
+         "콜론 뒤 공백 1칸과 Gitmoji·설명을 포함해 '<type>(<scope>): <gitmoji> <description>' 형식으로 작성하세요."
+fi
+
+# --- 1-2. Gitmoji 접두사 검증 (<gitmoji> <description>) ---
+AFTER_COLON="${HEADER#*: }"
+case "$AFTER_COLON" in
+    *" "*)
+        GITMOJI_TOKEN="${AFTER_COLON%% *}"
+        DESC_PART="${AFTER_COLON#* }"
+        ;;
+    *)
+        fail "제목(Header) 설명 앞에 Gitmoji가 누락되었습니다: '$HEADER'" \
+             "유니코드 이모지(예: ✨) 또는 :shortcode:(예: :sparkles:) 뒤에 공백 1칸과 설명을 작성하세요."
+        ;;
+esac
+
+if [ -z "$DESC_PART" ]; then
+    fail "Gitmoji 뒤에 설명(description)이 비어 있습니다: '$HEADER'"
+fi
+
+VALID_GITMOJI=0
+case "$GITMOJI_TOKEN" in
+    ✨|🐛|📝|🎨|💄|♻|♻️|⚡|⚡️|✅|📦|📦️|👷|🔧|⏪|⏪️|💥|🔥|🚀|🚑|🚑️|💡|🔒|🔒️|🚧|🔖|⬆|⬆️|⬇|⬇️|➕|➖|🚚|💚|🌐|✏|✏️|🔀|📄|💬|🔍|🏷|🏷️|🩹|🧪|🗑|🗑️)
+        VALID_GITMOJI=1
+        ;;
+esac
+if [ "$VALID_GITMOJI" -eq 0 ]; then
+    if printf "%s\n" "$GITMOJI_TOKEN" | grep -Eq '^:[a-z0-9_+-]+:$'; then
+        VALID_GITMOJI=1
+    fi
+fi
+if [ "$VALID_GITMOJI" -eq 0 ]; then
+    fail "유효한 Gitmoji가 description 앞에 없습니다 ('$GITMOJI_TOKEN'): '$HEADER'" \
+         "예: feat(auth): ✨ OAuth2 로그인 지원 추가 (또는 :sparkles:)"
+fi
+
+# --- 2. Header 끝 마침표 금지 ---
+case "$HEADER" in
+    *.)
+        fail "제목(Header) 끝에 마침표('.')를 붙이지 마세요: '$HEADER'"
+        ;;
+esac
+
+# --- 3. Header 길이 검증 (권장 50자, 최대 72자) ---
+HEADER_LEN="$(char_count "$HEADER")"
+if [ "$HEADER_LEN" -gt 72 ]; then
+    fail "제목(Header)이 너무 깁니다 (${HEADER_LEN}자 / 최대 72자): '$HEADER'" \
+         "핵심 요약은 50자 이내로 작성하고 상세 내용은 본문(Body)에 기재하세요."
+elif [ "$HEADER_LEN" -gt 50 ]; then
+    printf "%b[commit-msg 경고]%b 제목이 권장 길이(50자)를 초과했습니다 (%s자).\n" "$YELLOW" "$RESET" "$HEADER_LEN" >&2
+fi
+
+# --- 4. Header와 Body 사이 빈 줄 1개 필수 ---
+if [ "$LINE_COUNT" -ge 2 ] && [ -n "$SECOND_LINE" ]; then
+    fail "제목(Header)과 본문(Body) 사이에 빈 줄 1개가 필요합니다." \
+         "2번째 줄을 비워두고 3번째 줄부터 본문 또는 꼬리말(Footer)을 작성하세요."
+fi
+
+# --- 5. Body 줄 길이 경고 (URL·Footer 제외 72자 초과 시 안내) ---
+if [ "$LINE_COUNT" -ge 3 ]; then
+    LONG_LINES=""
+    LINE_NO=0
+    while IFS= read -r body_line; do
+        LINE_NO=$((LINE_NO + 1))
+        [ "$LINE_NO" -lt 3 ] && continue
+        case "$body_line" in
+            "BREAKING CHANGE:"*|"Closes "*|"Fixes "*|"Resolves "*|"Refs "*|"Related to "*|"Co-authored-by:"*|*"http://"*|*"https://"*)
+                continue
+                ;;
+        esac
+        body_len="$(char_count "$body_line")"
+        if [ "$body_len" -gt 72 ]; then
+            LONG_LINES="${LONG_LINES}  - ${LINE_NO}번째 줄 (${body_len}자)\n"
+        fi
+    done <<EOF
+$TRIMMED
+EOF
+    if [ -n "$LONG_LINES" ]; then
+        printf "%b[commit-msg 경고]%b 본문은 한 줄 72자 내외 줄바꿈을 권장합니다:\n%b" "$YELLOW" "$RESET" "$LONG_LINES" >&2
+    fi
+fi
+
+exit 0

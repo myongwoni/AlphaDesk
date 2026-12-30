@@ -1,0 +1,86 @@
+#!/bin/sh
+# Git prepare-commit-msg hook:
+# 에디터로 새 커밋 메시지를 작성할 때 현재 브랜치명(<type>/<description>)을 바탕으로
+# '<type>: <gitmoji> ' 초안과 이슈 번호(있는 경우)를 자동으로 채워줍니다.
+
+set -u
+
+MSG_FILE="${1:-}"
+COMMIT_SOURCE="${2:-}"
+
+if [ -z "$MSG_FILE" ] || [ ! -f "$MSG_FILE" ]; then
+    exit 0
+fi
+
+# -m, merge, squash, --amend 등 이미 메시지가 지정된 경우는 건드리지 않음
+case "$COMMIT_SOURCE" in
+    ""|template)
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+
+# 이미 주석(#) 외에 작성된 본문이 있으면 덮어쓰지 않음
+EXISTING="$(awk '
+    /^# ------------------------ >8 ------------------------/ { exit }
+    /^#/ { next }
+    { sub(/\r$/, "") }
+    NF { print; exit }
+' "$MSG_FILE")"
+if [ -n "$EXISTING" ]; then
+    exit 0
+fi
+
+BRANCH="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+if [ -z "$BRANCH" ]; then
+    exit 0
+fi
+
+# 보호 브랜치나 슬래시(/)가 없는 브랜치는 자동 초안 생략
+case "$BRANCH" in
+    main|master|develop)
+        exit 0
+        ;;
+    */*)
+        BRANCH_TYPE="${BRANCH%%/*}"
+        BRANCH_REST="${BRANCH#*/}"
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+
+PREFIX=""
+case "$BRANCH_TYPE" in
+    feat)     PREFIX="feat: ✨ " ;;
+    fix)      PREFIX="fix: 🐛 " ;;
+    hotfix)   PREFIX="fix: 🚑 " ;;
+    docs)     PREFIX="docs: 📝 " ;;
+    style)    PREFIX="style: 🎨 " ;;
+    refactor) PREFIX="refactor: ♻️ " ;;
+    perf)     PREFIX="perf: ⚡ " ;;
+    test)     PREFIX="test: ✅ " ;;
+    build)    PREFIX="build: 📦 " ;;
+    ci)       PREFIX="ci: 👷 " ;;
+    chore)    PREFIX="chore: 🔧 " ;;
+    revert)   PREFIX="revert: ⏪ " ;;
+    release)  PREFIX="chore(release): 🚀 " ;;
+    *)        exit 0 ;;
+esac
+
+# 브랜치명에서 이슈 번호 추출 (예: feat/42-login, feat/issue-7-api)
+# 숫자 뒤에 점이 오면 버전으로 보고 건너뜀 (예: release/1.2.0)
+ISSUE_NUM="$(printf "%s\n" "$BRANCH_REST" | sed -nE 's/^(issue-|#)?([0-9]+)([^0-9.].*)?$/\2/p')"
+
+TMP_FILE="${MSG_FILE}.tmp.$$"
+{
+    printf "%s\n" "$PREFIX"
+    if [ -n "$ISSUE_NUM" ]; then
+        printf "\n"
+        printf "Refs #%s\n" "$ISSUE_NUM"
+    fi
+    cat "$MSG_FILE"
+} > "$TMP_FILE" && mv "$TMP_FILE" "$MSG_FILE"
+
+exit 0

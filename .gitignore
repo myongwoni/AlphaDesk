@@ -1,25 +1,89 @@
+# =============================================================================
+# Python Project Git Ignore Template
+#
+# Python(uv, Poetry, pip, Ruff, pytest, mypy, Jupyter) 프로젝트용 표준 템플릿입니다.
+# OS·에디터 공통 임시 파일은 global/.gitignore에서 전역 관리하며,
+# 이 파일은 필요한 프로젝트 루트에 .gitignore로 복사해 사용합니다.
+# =============================================================================
+
+# --- 바이트코드 & 캐시 ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# --- 가상환경 ---
+# 참고: uv.lock / poetry.lock / .python-version은 재현성을 위해 커밋 권장
+.venv/
+venv/
+env/
+ENV/
+
+# --- 패키징 & 빌드 산출물 ---
+build/
+dist/
+wheels/
+sdist/
+*.egg-info/
+*.egg
+.eggs/
+pip-wheel-metadata/
+.installed.cfg
+MANIFEST
+
+# --- 린터 & 타입 체커 캐시 (Ruff / mypy / Pyright) ---
+.ruff_cache/
+.mypy_cache/
+# uv 캐시를 프로젝트 안에 둘 때 (cache-dir = ".uv-cache")
+.uv-cache/
+.dmypy.json
+dmypy.json
+.pyre/
+.pytype/
+
+# --- 테스트 & 커버리지 (pytest / tox / coverage) ---
+.pytest_cache/
+# 테스트 임시 폴더를 프로젝트 안에 둘 때 (--basetemp=.pytest_tmp)
+.pytest_tmp/
+.tox/
+.nox/
+.hypothesis/
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+*.cover
+*.py,cover
+nosetests.xml
+pytestdebug.log
+
+# --- Jupyter & 데이터 작업 ---
+.ipynb_checkpoints/
+
+# --- 로그 & 로컬 DB & 임시 파일 ---
+logs/
+*.log
+*.sqlite3
+# 임시 파일을 프로젝트 안에 둘 때 (시스템 임시 폴더 대신)
+.tmp/
+
+# --- 환경 변수 & 민감 정보 ---
+.env
+.env.*
+!.env.example
+
+
+# --- 프로젝트 별 설정 ---
 .agents/
 .claude/
-.githooks/
 docs/
-
 data/
-.venv/
+# 키 원본 파일
+Keys/
 
 AGENTS.md
 CLAUDE.md
 
-.env
-
 *.db
 *.db-wal
 *.db-shm
-__pycache__/
-.pytest_cache/
-.ruff_cache/
-.uv-cache/
-.pytest_tmp/
-.tmp/
-
-# 키 원본 파일
-Keys/
