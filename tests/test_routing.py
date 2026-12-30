@@ -115,9 +115,47 @@ def test_adapter_factories_include_all_adapters(config: Config) -> None:
         "goldapi",
         "bls",
         "bea",
+        "naver",
+        "finnhub",
+        "gemini",
         "telegram",
         "discord",
     ]
+
+
+def test_news_and_text_adapters_are_registered_but_unset_without_keys(
+    config: Config, session: Session
+) -> None:
+    # 수집 상태 화면의 어댑터 점검에 함께 나온다. 키가 없으면 뉴스 연결과 문장 작성에서 빠진다
+    routing.register_adapters(config)
+    for name, method in (("naver", "news"), ("finnhub", "news"), ("gemini", "write")):
+        adapter = routing.get(name)
+        assert adapter is not None and hasattr(adapter, method)
+        assert not adapter.available()
+    assert hasattr(routing.get("finnhub"), "events")
+    for market in (Market.KR, Market.US):
+        assert _names(session, DataKind.NEWS, market, SymbolKind.STOCK) == []
+    assert routing.text_writer() is None
+
+
+def test_route_news_reads_its_setting(
+    monkeypatch: pytest.MonkeyPatch, config: Config, session: Session
+) -> None:
+    _register(monkeypatch, config, FakeAdapter("naver"), FakeAdapter("finnhub"))
+    assert _names(session, DataKind.NEWS, Market.KR, SymbolKind.STOCK) == ["naver"]
+    assert _names(session, DataKind.NEWS, Market.US, SymbolKind.STOCK) == ["finnhub"]
+
+
+def test_text_writer_returns_available_gemini(
+    monkeypatch: pytest.MonkeyPatch, config: Config
+) -> None:
+    gemini = FakeAdapter("gemini")
+    _register(monkeypatch, config, FakeAdapter("kiwoom"), gemini)
+    assert routing.text_writer() is gemini
+    _register(monkeypatch, config, FakeAdapter("gemini", available=False))
+    assert routing.text_writer() is None  # 미설정
+    _register(monkeypatch, config, FakeAdapter("kiwoom"))
+    assert routing.text_writer() is None  # 등록되지 않았다
 
 
 def test_notifier_adapters_are_registered_but_unset_without_keys(config: Config) -> None:

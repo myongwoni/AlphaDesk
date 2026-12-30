@@ -20,6 +20,9 @@ NEVER_RUN = [
         "financials",
         "macro",
         "events",
+        "news",
+        "briefing_kr",
+        "briefing_us",
     )
 ]
 

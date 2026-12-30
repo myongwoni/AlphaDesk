@@ -101,3 +101,44 @@ def test_revision_0006_downgrades_and_upgrades(config: Config, engine: Engine) -
     assert inspector.get_pk_constraint("alert_log")["constrained_columns"] == ["id"]
     uniques = [item["column_names"] for item in inspector.get_unique_constraints("alert_log")]
     assert uniques == [["kind", "dedup_key", "channel"]]
+
+
+def test_revision_0007_downgrades_and_upgrades(config: Config, engine: Engine) -> None:
+    alembic_config = AlembicConfig("alembic.ini")
+    alembic_config.attributes["config"] = config
+    m6_tables = {"news", "news_summary"}
+
+    def tables() -> set[str]:
+        return set(inspect(engine).get_table_names())
+
+    assert m6_tables <= tables()
+    command.downgrade(alembic_config, "0006")
+    assert not m6_tables & tables()
+    assert "alert_log" in tables()
+    command.upgrade(alembic_config, "head")
+    inspector = inspect(engine)
+
+    def columns(table: str) -> list[str]:
+        return [column["name"] for column in inspector.get_columns(table)]
+
+    assert columns("news") == [
+        "id",
+        "symbol_id",
+        "url",
+        "title",
+        "publisher",
+        "published_at",
+        "snippet",
+        "collected_at",
+    ]
+    assert columns("news_summary") == ["symbol_id", "date", "summary", "sentiment", "model"]
+    assert inspector.get_pk_constraint("news")["constrained_columns"] == ["id"]
+    # 고유 키에 종목이 들어 있어 두 종목에 걸친 같은 기사를 따로 가진다
+    uniques = [item["column_names"] for item in inspector.get_unique_constraints("news")]
+    assert uniques == [["symbol_id", "url"]]
+    indexes = {index["name"]: index["column_names"] for index in inspector.get_indexes("news")}
+    assert indexes["ix_news_symbol_id_published_at"] == ["symbol_id", "published_at"]
+    assert inspector.get_pk_constraint("news_summary")["constrained_columns"] == [
+        "symbol_id",
+        "date",
+    ]

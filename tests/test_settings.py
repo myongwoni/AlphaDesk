@@ -93,6 +93,19 @@ def test_m5_defaults(session: Session) -> None:
     assert settings.get(session, "alert.table_emoji") is False
 
 
+def test_m6_defaults(session: Session) -> None:
+    assert settings.get(session, "route.news") == {"KR": ["naver"], "US": ["finnhub"]}
+    assert settings.get(session, "briefing.news_per_symbol") == 5
+    assert settings.get(session, "retention.news_days") == 90
+    assert settings.get(session, "news.aliases") == {}
+    settings.put(session, "news.aliases", {"US:GOOGL": ["Google"]})
+    settings.put(session, "retention.news_days", None)
+    session.commit()
+    assert settings.get(session, "news.aliases") == {"US:GOOGL": ["Google"]}
+    assert settings.get(session, "retention.news_days") is None
+    assert settings.DEFAULTS["news.aliases"] == {}
+
+
 def test_m4_event_releases_default(session: Session) -> None:
     releases = settings.get(session, "event.releases")
     fields = ["key", "title", "adapter", "source_code", "importance", "related", "note"]

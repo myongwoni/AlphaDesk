@@ -31,6 +31,7 @@ class DataKind(StrEnum):
     FINANCIALS = "financials"
     MACRO = "macro"
     EVENTS = "events"
+    NEWS = "news"
 
 
 class RunStatus(StrEnum):
@@ -123,6 +124,14 @@ class AlertKind(StrEnum):
     MOVE = "move"
     BRIEFING = "briefing"
     FORMAT_CHANGED = "format_changed"
+
+
+class Sentiment(StrEnum):
+    """AI가 뉴스 요약에 붙이는 분위기. `news_summary.sentiment`에 남긴다."""
+
+    POSITIVE = "positive"
+    NEGATIVE = "negative"
+    NEUTRAL = "neutral"
 
 
 # --- 공통 데이터 형식 (값을 바꿀 수 없다. "(선택)" 항목만 None을 허용한다) ---

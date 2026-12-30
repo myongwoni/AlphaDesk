@@ -87,7 +87,16 @@ class ReleaseSource(EventSource, Protocol):
 
 
 class TextWriter(Protocol):
-    def write(self, prompt: str) -> str: ...
+    model: str  # 쓴 모델 이름. 요약과 함께 저장한다
+
+    def write(
+        self, prompt: str, *, system: str | None = None, schema: Mapping[str, Any] | None = None
+    ) -> str:
+        """문장을 돌려준다. `schema`를 주면 그 모양의 JSON 글자다.
+
+        스키마의 길이 제한은 강제되지 않으므로 글자 수는 부르는 쪽이 검증한다.
+        """
+        ...
 
 
 class Notifier(Protocol):

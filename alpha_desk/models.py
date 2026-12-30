@@ -122,6 +122,44 @@ class Financial(Base):
     source: Mapped[str]
 
 
+class News(Base):
+    """뉴스. 제목, 요약문, 주소만 저장하고 본문은 저장하지 않는다.
+
+    `url`은 제공자가 준 주소다. 같은 기사가 두 종목에 걸리면 종목마다 저장한다.
+    `collected_at`은 수집해 넣은 시각이다. AI 요약이 아직 보지 않은 뉴스를 이 시각으로 가린다.
+    """
+
+    __tablename__ = "news"
+    __table_args__ = (
+        UniqueConstraint("symbol_id", "url"),
+        Index("ix_news_symbol_id_published_at", "symbol_id", "published_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    symbol_id: Mapped[int] = mapped_column(ForeignKey("symbol.id"))
+    url: Mapped[str]
+    title: Mapped[str]
+    publisher: Mapped[str]
+    published_at: Mapped[dt.datetime] = mapped_column(UtcDateTime)
+    snippet: Mapped[str]
+    collected_at: Mapped[dt.datetime] = mapped_column(UtcDateTime)
+
+
+class NewsSummary(Base):
+    """AI가 쓴 종목별 뉴스 요약. `date`는 만든 시각의 그 시장 현지 날짜다.
+
+    `sentiment`는 `positive`·`negative`·`neutral`, `model`은 쓴 모델 이름이다.
+    """
+
+    __tablename__ = "news_summary"
+
+    symbol_id: Mapped[int] = mapped_column(ForeignKey("symbol.id"), primary_key=True)
+    date: Mapped[dt.date] = mapped_column(primary_key=True)
+    summary: Mapped[str]
+    sentiment: Mapped[str]
+    model: Mapped[str]
+
+
 class MacroSeries(Base):
     """거시지표. `adapter`와 `source_code`가 어디서 무엇을 받을지 정한다."""
 

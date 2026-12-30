@@ -163,6 +163,64 @@ def test_request_excluded_statuses_keep_other_retries() -> None:
     assert fake.sleeps == [1.0]  # 5xx는 그대로 재시도한다
 
 
+@pytest.mark.parametrize("status", [429, 503])
+def test_request_without_retry_delays_calls_once(status: int) -> None:
+    # 글을 만드는 호출(Gemini)은 한 번만 부른다
+    transport, requests = _always(status, "busy")
+    fake = FakeTime()
+    caller = HttpCaller(
+        "fake", 0.0, retry_delays=(), transport=transport, sleep=fake.sleep, clock=fake.clock
+    )
+    with pytest.raises(TemporaryError) as info:
+        caller.request("write", "POST", URL)
+    assert len(requests) == 1 and fake.sleeps == []
+    assert info.value.cause == f"HTTP {status}" and info.value.raw_response == "busy"
+
+
+def test_request_without_retry_delays_raises_on_timeout_at_once() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("시간 초과", request=request)
+
+    fake = FakeTime()
+    caller = HttpCaller(
+        "fake", 0.0, retry_delays=(), transport=httpx.MockTransport(handler), sleep=fake.sleep
+    )
+    with pytest.raises(TemporaryError, match="ReadTimeout"):
+        caller.request("write", "POST", URL)
+    assert calls == 1 and fake.sleeps == []
+
+
+def test_request_uses_given_retry_delays() -> None:
+    transport, requests = _always(500)
+    fake = FakeTime()
+    caller = HttpCaller(
+        "fake", 0.0, retry_delays=(0.5,), transport=transport, sleep=fake.sleep, clock=fake.clock
+    )
+    with pytest.raises(TemporaryError, match="1회 재시도 후 실패"):
+        caller.request("bars", "GET", URL)
+    assert len(requests) == 2 and fake.sleeps == [0.5]
+
+
+def _timeouts(request: httpx.Request) -> set[float]:
+    return set(request.extensions["timeout"].values())
+
+
+def test_request_uses_given_timeout() -> None:
+    transport, requests = _always(200)
+    HttpCaller("fake", 0.0, timeout=180, transport=transport).request("write", "POST", URL)
+    assert _timeouts(requests[0]) == {180}
+
+
+def test_request_default_timeout_is_ten_seconds() -> None:
+    transport, requests = _always(200)
+    _caller(transport, FakeTime()).request("bars", "GET", URL)
+    assert _timeouts(requests[0]) == {10.0}
+
+
 def test_request_retries_when_adapter_says_temporary() -> None:
     transport, requests = _always(200, '{"return_code": 5, "return_msg": "[1700:한도 초과]"}')
     fake = FakeTime()

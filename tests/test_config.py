@@ -125,6 +125,57 @@ def test_config_repr_hides_m5_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.discord_webhook_url == "DISCORD_WEBHOOK_URL-PLAIN"  # 값은 그대로 읽힌다
 
 
+M6_KEYS = ("NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET", "FINNHUB_API_KEY", "GEMINI_API_KEY")
+
+
+def test_load_config_m6_keys_are_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    monkeypatch.delenv("NAVER_CLIENT_ID", raising=False)
+    monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
+    monkeypatch.setenv("NAVER_CLIENT_SECRET", "")  # `.env.example`을 그대로 복사한 경우
+    monkeypatch.setenv("GEMINI_API_KEY", "   ")
+    config = load_config(env_file=None)
+    assert config.naver_client_id is None and config.naver_client_secret is None
+    assert config.finnhub_api_key is None and config.gemini_api_key is None
+    monkeypatch.setenv("NAVER_CLIENT_ID", " naver-id\n")
+    monkeypatch.setenv("NAVER_CLIENT_SECRET", "naver-secret")
+    monkeypatch.setenv("FINNHUB_API_KEY", "finnhub")
+    monkeypatch.setenv("GEMINI_API_KEY", " gemini ")
+    config = load_config(env_file=None)
+    assert (config.naver_client_id, config.naver_client_secret) == ("naver-id", "naver-secret")
+    assert (config.finnhub_api_key, config.gemini_api_key) == ("finnhub", "gemini")
+
+
+def test_config_repr_hides_m6_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    for name in M6_KEYS:
+        monkeypatch.setenv(name, f"{name}-PLAIN")
+    config = load_config(env_file=None)
+    shown = f"{config!r} {config}"
+    assert not [name for name in M6_KEYS if f"{name}-PLAIN" in shown]
+    assert config.gemini_api_key == "GEMINI_API_KEY-PLAIN"  # 값은 그대로 읽힌다
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_load_config_gemini_model_defaults(
+    monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    if value is None:
+        monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    else:
+        monkeypatch.setenv("GEMINI_MODEL", value)  # `.env.example`을 그대로 복사한 경우
+    assert load_config(env_file=None).gemini_model == "gemini-helium"
+
+
+def test_load_config_reads_gemini_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    monkeypatch.setenv("GEMINI_MODEL", " gemini-3.5-flash-lite\n")
+    config = load_config(env_file=None)
+    assert config.gemini_model == "gemini-3.5-flash-lite"
+    assert "gemini-3.5-flash-lite" in repr(config)  # 모델 이름은 비밀값이 아니다
+
+
 def test_load_config_strips_spaces_around_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DB_PATH", "data/alpha.db")
     monkeypatch.setenv("KIWOOM_APP_KEY", "\tapp ")

@@ -5,6 +5,8 @@ from pathlib import Path
 from pydantic import Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+GEMINI_MODEL_DEFAULT = "gemini-helium"
+
 
 class ConfigError(Exception):
     """환경 설정이 없거나 잘못되어 시작할 수 없다."""
@@ -32,6 +34,13 @@ class Config(BaseSettings):
     telegram_bot_token: str | None = Field(default=None, repr=False)
     telegram_chat_id: str | None = Field(default=None, repr=False)
     discord_webhook_url: str | None = Field(default=None, repr=False)
+    # 뉴스와 실적 발표일. 네이버는 ID와 시크릿이 둘 다 있어야 설정된 것이다
+    naver_client_id: str | None = Field(default=None, repr=False)
+    naver_client_secret: str | None = Field(default=None, repr=False)
+    finnhub_api_key: str | None = Field(default=None, repr=False)
+    # AI 문장. 모델 이름은 비밀값이 아니다
+    gemini_api_key: str | None = Field(default=None, repr=False)
+    gemini_model: str = GEMINI_MODEL_DEFAULT
 
     @field_validator("db_path", mode="before")
     @classmethod
@@ -53,12 +62,22 @@ class Config(BaseSettings):
         "telegram_bot_token",
         "telegram_chat_id",
         "discord_webhook_url",
+        "naver_client_id",
+        "naver_client_secret",
+        "finnhub_api_key",
+        "gemini_api_key",
         mode="before",
     )
     @classmethod
     def _empty_key_is_unset(cls, value: object) -> object:
         # `.env.example`의 빈 값은 키가 없는 것으로 본다. 붙여 넣다 섞인 앞뒤 공백은 뗀다
         return (value.strip() or None) if isinstance(value, str) else value
+
+    @field_validator("gemini_model", mode="before")
+    @classmethod
+    def _empty_model_is_default(cls, value: object) -> object:
+        # `.env.example`을 그대로 복사해 값이 비었으면 기본 모델을 쓴다
+        return (value.strip() or GEMINI_MODEL_DEFAULT) if isinstance(value, str) else value
 
 
 def load_config(env_file: str | None = ".env") -> Config:

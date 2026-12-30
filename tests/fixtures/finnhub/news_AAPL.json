@@ -1,0 +1,57 @@
+[
+ {
+  "category": "company",
+  "datetime": 1798586633,
+  "headline": "HPQ Owners Should Watch Profit Per Share, Not P/E",
+  "id": 144945722,
+  "image": "https://s.yimg.com/rz/stage/p/yahoo_finance_en-US_h_p_finance_2.png",
+  "related": "AAPL",
+  "source": "Yahoo",
+  "summary": "When a stock trails a rival for five years, owners tend to assume investors stopped paying up for it. HP Inc. (HPQ) shows the opposite.",
+  "url": "https://finnhub.io/api/news?id=9121995b361f3b2f0326f55b0ab372e916c07da5e201502fb3c148515d3beca1"
+ },
+ {
+  "category": "company",
+  "datetime": 1798578848,
+  "headline": "Why Yorkville Ives Is Still Bullish on Apple Stock for 2027",
+  "id": 144950860,
+  "image": "https://s.yimg.com/rz/stage/p/yahoo_finance_en-US_h_p_finance_2.png",
+  "related": "AAPL",
+  "source": "Yahoo",
+  "summary": "Yorkville Ives reiterated an \"Outperform\" rating on Apple, citing iPhone demand, Services strength, and AI potential.",
+  "url": "https://finnhub.io/api/news?id=a8e880155bc517dec02cd01328b62b5700e0e1f47e30682d8e08436d67f01002"
+ },
+ {
+  "category": "company",
+  "datetime": 1798548376,
+  "headline": "Nvidia: Why I'm Finally Leaning Bullish - With Reservations (Rating Upgrade)",
+  "id": 144943139,
+  "image": "",
+  "related": "AAPL",
+  "source": "SeekingAlpha",
+  "summary": "",
+  "url": "https://finnhub.io/api/news?id=1a6db6addab8cb081e86016d95fcd3b0d13462c3c87f5b47cae9874dd0a3616d"
+ },
+ {
+  "category": "company",
+  "datetime": 1798477773,
+  "headline": "S&P 500 Bounces Off the Same Floor Twice: Can Santa Deliver a Breakout?",
+  "id": 144940391,
+  "image": "",
+  "related": "AAPL",
+  "source": "Benzinga",
+  "summary": "S&amp;P 500 might breakout after forming a double bottom. Could a Santa rally still be ahead?",
+  "url": "https://finnhub.io/api/news?id=5b87d0d3687a58317f3f387d025850dc4e6291ad4a72c09d55ecc9abe3d2ce2e"
+ },
+ {
+  "category": "company",
+  "datetime": 1798358352,
+  "headline": "Apple's Next Earnings Cycle Could Surprise Wall Street",
+  "id": 144895829,
+  "image": "",
+  "related": "AAPL",
+  "source": "SeekingAlpha",
+  "summary": "",
+  "url": "https://finnhub.io/api/news?id=83aadb29bac7f0331965118f6660fc48b5051b561ed52ad778c84bbaf745961f"
+ }
+]

@@ -1,0 +1,5 @@
+{
+ "earningsCalendar": [
+  {"symbol": "JPM", "date": "2027-01-14", "hour": "amc", "quarter": 4, "year": 2026, "epsEstimate": 5.8682, "epsActual": null, "revenueEstimate": 51733952269, "revenueActual": null}
+ ]
+}

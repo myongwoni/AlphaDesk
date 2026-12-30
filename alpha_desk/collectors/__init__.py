@@ -14,7 +14,15 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from alpha_desk.config import Config
-from alpha_desk.domain import AdapterError, ErrorKind, FormatChangedError, Market, SymbolKind
+from alpha_desk.domain import (
+    AdapterError,
+    AuthError,
+    ErrorKind,
+    FormatChangedError,
+    Market,
+    SymbolKind,
+    TemporaryError,
+)
 from alpha_desk.models import Symbol
 from alpha_desk.ports import Adapter, CompanySource
 
@@ -98,6 +106,25 @@ def merge_results(*results: JobResult) -> JobResult:
         format_changes=tuple(dict.fromkeys(changes)),
         notes=tuple(dict.fromkeys(note for result in results for note in result.notes)),
     )
+
+
+def blocks_adapter(error: AdapterError) -> bool:
+    """같은 어댑터를 더 불러도 소용없는 오류면 참이다. 인증 오류와 호출 한도 초과(HTTP 429)다.
+
+    한도 초과는 일시 오류로 오며 따로 표시가 없어 원인 문구로 가린다. 공용 호출부와 어댑터 모두
+    원인에 `HTTP 429`를 적는다.
+    """
+    return isinstance(error, AuthError) or (
+        isinstance(error, TemporaryError) and "HTTP 429" in error.cause
+    )
+
+
+def blocked_result(session: Session, symbol_ids: Sequence[int]) -> JobResult:
+    """어댑터가 막혀 부르지 않은 종목들을 실패 대상으로 돌려준다. 오류 종류는 막은 종목이 남긴다."""
+    rows = session.execute(
+        select(Symbol.market, Symbol.code).where(Symbol.id.in_(symbol_ids)).order_by(Symbol.id)
+    )
+    return JobResult(failed_targets=tuple(f"{market}:{code}" for market, code in rows))
 
 
 def watch_stock_ids(session: Session, market: Market) -> Sequence[int]:

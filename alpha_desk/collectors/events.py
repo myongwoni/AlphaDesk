@@ -1,7 +1,8 @@
 """이벤트 수집. 이벤트 명세(DG08) 1절·3절과 DB 명세(DG02) 3.5절·5절을 따른다.
 
 지표 발표일은 발표마다 정해진 어댑터(`bls`, `bea`, `fred`)에서 받고, 만기일처럼 날짜가 규칙으로
-정해지는 이벤트는 여기서 계산한다. 직접 등록한 이벤트(`manual`)는 건드리지 않는다.
+정해지는 이벤트는 여기서 계산한다. 미국 관심종목의 실적 발표일은 `finnhub`에서 종목마다 받는다.
+직접 등록한 이벤트(`manual`)는 건드리지 않는다.
 """
 
 import calendar
@@ -17,22 +18,35 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from alpha_desk import domain, models, routing, settings
-from alpha_desk.collectors import KST, JobContext, JobResult, format_changes_from, merge_results
+from alpha_desk.adapters.finnhub import HOUR_NOTES
+from alpha_desk.collectors import (
+    KST,
+    JobContext,
+    JobResult,
+    blocked_result,
+    blocks_adapter,
+    format_changes_from,
+    merge_results,
+    watch_stock_ids,
+)
 from alpha_desk.domain import (
     AdapterError,
     ErrorKind,
     EventCategory,
     FormatChangedError,
     Importance,
+    Market,
     Region,
 )
-from alpha_desk.ports import ReleaseSource
+from alpha_desk.ports import EventSource, ReleaseSource
 
 logger = logging.getLogger(__name__)
 
 HORIZON_DAYS = 90  # 오늘부터 이만큼 뒤까지의 일정을 맞춘다
 RULE_SOURCE = "rule"  # 규칙으로 계산한 이벤트의 `source`
 MANUAL_SOURCE = "manual"  # 직접 등록한 이벤트의 `source`
+EARNINGS_SOURCE = "finnhub"  # 실적 발표일을 주는 어댑터이자 그 이벤트의 `source`
+EARNINGS_NOTES = frozenset(HOUR_NOTES.values())  # 어댑터가 적는 발표 시점 메모
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # `date.weekday()`의 순서
 QUARTER_END_MONTHS = (3, 6, 9, 12)
 # 어댑터가 적는 발표 시각 메모의 꼴(`adapters/releases.py`). 글자 전체가 이 꼴이어야 한다
@@ -73,7 +87,10 @@ class _Rule:
 
 @dataclass(frozen=True, slots=True)
 class _Planned:
-    """이번 실행에서 있어야 하는 자동 이벤트 하나. `key`는 발표나 규칙의 키다."""
+    """이번 실행에서 있어야 하는 자동 이벤트 하나. `key`는 발표나 규칙의 키다.
+
+    실적 발표는 `symbol_id`를 채우고 `key`에 그 종목의 묶음 이름(`_row_key`)을 적는다.
+    """
 
     key: str
     source_id: str
@@ -85,13 +102,16 @@ class _Planned:
     related: list[str] | None
     note: str | None
     default_note: str | None  # 설정의 기본 메모. 이미 있는 메모가 수집이 넣은 것인지 볼 때 쓴다
+    symbol_id: int | None = None
 
 
 def collect(context: JobContext, now: dt.datetime) -> JobResult:
     """오늘(한국 날짜)부터 90일 뒤까지의 자동 이벤트를 맞춘다.
 
-    규칙 이벤트를 먼저 계산해 저장하고, 발표일은 어댑터 하나 단위로 받아 커밋한다. 한 어댑터가
-    실패해도 나머지는 계속한다. 건수는 새로 넣었거나 켜고 끈 이벤트와 메모를 바꾼 이벤트의 수다.
+    규칙 이벤트를 먼저 계산해 저장하고, 발표일은 어댑터 하나 단위로, 실적 발표일은 종목 하나
+    단위로 받아 커밋한다. 한 어댑터나 한 종목이 실패해도 나머지는 계속한다(실적 발표일은 인증
+    오류나 호출 한도 초과면 남은 종목을 부르지 않고 실패 대상으로 남긴다). 건수는 새로 넣었거나
+    켜고 끈 이벤트와 날짜나 메모를 바꾼 이벤트의 수다.
     설정값의 모양이 틀리면 `ValueError`로 그 실행을 끝낸다.
     """
     today = now.astimezone(KST).date()
@@ -107,6 +127,7 @@ def collect(context: JobContext, now: dt.datetime) -> JobResult:
     for name in dict.fromkeys(release.adapter for release in releases):
         own = {release.key: release for release in releases if release.adapter == name}
         results.append(_collect_adapter(context, name, own, raw_releases, today, end))
+    results.append(_collect_earnings(context, today, end))
     return merge_results(*results)
 
 
@@ -137,19 +158,24 @@ def _collect_adapter(
         source.set_releases(raw_releases)
         received = source.events(today, end)
     except AdapterError as exc:
-        logger.warning("이벤트 %s 실패: %s", name, exc)
-        return JobResult(
-            failed_targets=(name,),
-            adapters=(name,),
-            error_kind=exc.kind,
-            raw_response=exc.raw_response if isinstance(exc, FormatChangedError) else None,
-            format_changes=format_changes_from(exc),
-        )
+        return _failure(name, name, exc)
     planned = [event for item in received if (event := _release_event(name, own, item))]
     with context.session_factory() as session:
         row_count = _sync(session, name, planned, today, end)
         session.commit()
     return JobResult(row_count=row_count, adapters=(name,))
+
+
+def _failure(target: str, name: str, exc: AdapterError) -> JobResult:
+    """어댑터 `name`이 낸 오류를 실패 대상 `target`의 결과로 바꾼다."""
+    logger.warning("이벤트 %s 실패: %s", target, exc)
+    return JobResult(
+        failed_targets=(target,),
+        adapters=(name,),
+        error_kind=exc.kind,
+        raw_response=exc.raw_response if isinstance(exc, FormatChangedError) else None,
+        format_changes=format_changes_from(exc),
+    )
 
 
 def _release_event(name: str, own: dict[str, _Release], event: domain.Event) -> _Planned | None:
@@ -181,6 +207,94 @@ def _key(source_id: str) -> str:
     return source_id.rpartition(":")[0]
 
 
+def _row_key(row: models.Event) -> str:
+    """저장된 이벤트가 속한 묶음. 실적 발표는 종목, 그 밖은 발표나 규칙의 키다."""
+    return _key(row.source_id) if row.symbol_id is None else _symbol_key(row.symbol_id)
+
+
+def _symbol_key(symbol_id: int) -> str:
+    return f"symbol:{symbol_id}"
+
+
+# --- 실적 발표일 ---
+
+
+def _collect_earnings(context: JobContext, today: dt.date, end: dt.date) -> JobResult:
+    """켜진 미국 관심종목(주식)의 실적 발표일을 종목 하나 단위로 받아 커밋한다.
+
+    `finnhub`가 등록되지 않았거나 설정되지 않았으면 건너뛴다. 대상이 아니게 된 종목(관심종목에서
+    빠졌거나 꺼진 종목)의 오늘 이후 이벤트는 끈다. 다시 대상이 되면 `_sync`가 켠다.
+    """
+    adapter = routing.get(EARNINGS_SOURCE)
+    if adapter is None or not adapter.available():
+        logger.info("이벤트 %s 건너뜀: 설정되지 않았습니다", EARNINGS_SOURCE)
+        return JobResult()
+    source = cast(EventSource, adapter)
+    with context.session_factory() as session:
+        symbol_ids = watch_stock_ids(session, Market.US)
+        dropped = session.scalars(
+            select(models.Event).where(
+                models.Event.source == EARNINGS_SOURCE,
+                models.Event.is_active,
+                models.Event.date >= today,
+                models.Event.symbol_id.not_in(symbol_ids),
+            )
+        ).all()
+        for row in dropped:
+            row.is_active = False  # `disabled_by_user`는 그대로 둔다
+        session.commit()
+    results = [JobResult(row_count=len(dropped))]
+    for index, symbol_id in enumerate(symbol_ids):
+        with context.session_factory() as session:
+            result, blocked = _collect_symbol_earnings(session, source, symbol_id, today, end)
+            results.append(result)
+            if blocked:
+                logger.warning(
+                    "이벤트 %s: 인증 오류나 한도 초과로 남은 종목을 건너뜁니다", EARNINGS_SOURCE
+                )
+                results.append(blocked_result(session, symbol_ids[index + 1 :]))
+                break
+    return merge_results(*results)
+
+
+def _collect_symbol_earnings(
+    session: Session, source: EventSource, symbol_id: int, today: dt.date, end: dt.date
+) -> tuple[JobResult, bool]:
+    """종목 하나의 실적 발표일을 받아 저장하고 커밋한다. 실패하면 그 종목을 실패 대상으로 돌려준다.
+
+    둘째 값은 그 실패가 같은 어댑터를 더 불러도 소용없는 것(`blocks_adapter`)인지다.
+    어댑터에는 제공자 코드(`symbol_code`, 없으면 공통 코드)를 넘기고, 받은 `source_id`와 제목의
+    그 코드를 공통 코드와 종목 이름으로 바꾼다(`AAPL:2027:1`, `Apple Inc. 실적 발표 (FY2027 Q1)`).
+    """
+    symbol = session.get_one(models.Symbol, symbol_id)
+    provider_code = session.get(models.SymbolCode, (symbol.id, EARNINGS_SOURCE))
+    code = provider_code.code if provider_code else symbol.code
+    try:
+        received = source.events(today, end, [code])
+    except AdapterError as exc:
+        result = _failure(f"{symbol.market}:{symbol.code}", EARNINGS_SOURCE, exc)
+        return result, blocks_adapter(exc)
+    planned = [
+        _Planned(
+            key=_symbol_key(symbol.id),
+            source_id=symbol.code + event.source_id.removeprefix(code),
+            date=event.date,
+            region=event.region,
+            category=event.category,
+            importance=Importance.HIGH,
+            title=symbol.name + event.title.removeprefix(code),
+            related=None,
+            note=event.note,
+            default_note=None,
+            symbol_id=symbol.id,
+        )
+        for event in received
+    ]
+    row_count = _sync(session, EARNINGS_SOURCE, planned, today, end)
+    session.commit()
+    return JobResult(row_count=row_count, adapters=(EARNINGS_SOURCE,)), False
+
+
 # --- 저장 ---
 
 
@@ -189,10 +303,10 @@ def _sync(
 ) -> int:
     """그 출처의 자동 이벤트를 받은 목록에 맞추고 바뀐 건수를 돌려준다. 커밋하지 않는다.
 
-    - 없는 이벤트는 넣는다. 이미 있는 이벤트는 켜고 끄기와 발표 시각 메모만 다룬다.
+    - 없는 이벤트는 넣는다. 이미 있는 이벤트는 켜고 끄기, 날짜, 발표 시각 메모만 다룬다.
       제목·중요도·관련 지표는 사용자가 관리 화면에서 고쳤을 수 있어 건드리지 않는다.
     - 메모는 수집이 넣은 것일 때만 새 메모로 바꾼다(발표 시각 변경, `_refresh_note`). 그 밖의
-      글자는 사용자가 적은 것으로 보고 둔다. 새 메모가 없으면 지우지 않는다.
+      글자는 사용자가 적은 것으로 보고 둔다. 새 메모가 없으면 지우지 않는다(실적 발표는 비운다).
     - 수집이 꺼 둔 이벤트가 다시 목록에 나오면 켠다. 사용자가 끈 이벤트는 켜지 않는다.
     - 같은 날짜·같은 제목의 직접 등록 이벤트가 켜져 있으면 자동 이벤트를 만들지 않고, 이미 있으면
       끈다.
@@ -206,6 +320,8 @@ def _sync(
       받은 목록에 없어도 끄지 않는다.
     - 규칙 이벤트는 날짜를 여기서 계산하므로 수집 기간 전체(`today`~`end`)에서 끈다. 규칙을
       바꾸면 새 날짜보다 앞선 옛 날짜도 꺼진다.
+    - 실적 발표는 `source_id`에 날짜가 없다(`코드:회계연도:분기`). 날짜가 바뀌면 같은 이벤트의
+      날짜를 고친다. 묶음은 종목이고, 끄는 범위는 `today` 이후 전부다.
     """
     by_key: dict[str, dict[str, _Planned]] = {}
     for item in planned:
@@ -232,6 +348,9 @@ def _sync(
             row = by_id.get(source_id)
             # 겹치는지는 화면에 보이는 제목으로 본다(이미 있는 이벤트는 고쳐진 제목일 수 있다)
             title = item.title if row is None else row.title
+            if row is not None and row.date != item.date:  # 실적 발표일이 바뀌었다
+                row.date = item.date
+                changed += 1
             if (item.date, title) in manual:
                 if row is not None and row.is_active:
                     row.is_active = False
@@ -245,7 +364,9 @@ def _sync(
             if row is not None and _refresh_note(row, item.note, item.default_note):
                 changed += 1
         last = end
-        if source != RULE_SOURCE:
+        if source == EARNINGS_SOURCE:
+            last = dt.date.max
+        elif source != RULE_SOURCE:
             last_year = max(item.date for item in items.values()).year
             last = min(end, dt.date(last_year, 12, 31))
         for row in rows:
@@ -253,7 +374,7 @@ def _sync(
                 row.is_active
                 and today <= row.date <= last
                 and row.source_id not in items
-                and _key(row.source_id) == key
+                and _row_key(row) == key
             ):
                 # `disabled_by_user`는 그대로 둔다. 다음에 목록에 다시 나오면 켠다
                 row.is_active = False
@@ -264,18 +385,24 @@ def _sync(
 def _refresh_note(row: models.Event, note: str | None, default_note: str | None) -> bool:
     """이미 있는 이벤트의 메모를 새 메모로 바꾼다. 바꿨으면 참이다.
 
-    수집이 마지막으로 넣은 메모를 따로 적어 두지 않는다. 메모가 비었거나, 글자 전체가 어댑터의
-    발표 시각 꼴(`한국시간 22:30`, `한국시간 다음 날 00:00`)이거나, 설정의 기본 메모와 같을 때만
-    수집이 넣은 것으로 본다. 사용자가 앞이나 뒤에 글을 덧붙인 메모는 바꾸지 않는다.
+    수집이 마지막으로 넣은 메모를 따로 적어 두지 않는다. 메모가 비었거나 수집이 넣는 꼴일 때만
+    수집이 넣은 것으로 본다. 실적 발표(`finnhub`)는 발표 시점의 세 문구(`장 마감 뒤`), 그 밖의
+    출처는 글자 전체가 어댑터의 발표 시각 꼴(`한국시간 22:30`, `한국시간 다음 날 00:00`)이거나
+    설정의 기본 메모와 같은 것이다. 사용자가 앞이나 뒤에 글을 덧붙인 메모는 바꾸지 않는다.
+    새 메모가 없으면 지우지 않는다. 실적 발표만 예외로, 발표 시점이 빈 값으로 바뀌면 비운다.
     """
-    by_collector = (
-        not row.note
-        or COLLECTED_NOTE_PATTERN.fullmatch(row.note) is not None
-        or row.note == default_note
-    )
-    if not note or note == row.note or not by_collector:
+    earnings = row.source == EARNINGS_SOURCE
+    if earnings:
+        by_collector = not row.note or row.note in EARNINGS_NOTES
+    else:
+        by_collector = (
+            not row.note
+            or COLLECTED_NOTE_PATTERN.fullmatch(row.note) is not None
+            or row.note == default_note
+        )
+    if not by_collector or (note or None) == (row.note or None) or not (note or earnings):
         return False
-    row.note = note
+    row.note = note or None
     return True
 
 
@@ -310,6 +437,7 @@ def _new_row(source: str, item: _Planned) -> models.Event:
         title=item.title,
         related=item.related,
         note=item.note,
+        symbol_id=item.symbol_id,
     )
 
 

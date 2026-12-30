@@ -16,6 +16,8 @@ from alpha_desk.models import (
     Financial,
     MacroSeries,
     MacroValue,
+    News,
+    NewsSummary,
     Symbol,
     SymbolCode,
 )
@@ -162,6 +164,90 @@ def test_disclosure_keeps_utc_time_and_optional_form_type(session: Session) -> N
 
 def test_disclosure_unknown_symbol_raises(session: Session) -> None:
     session.add(_disclosure(999, "dart", "20261114000123"))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def _news(symbol_id: int, url: str) -> News:
+    kst = timezone(timedelta(hours=9))
+    return News(
+        symbol_id=symbol_id,
+        url=url,
+        title="삼성전자, 4분기 잠정 실적 발표",
+        publisher="example.com",
+        published_at=datetime(2026, 12, 30, 9, 30, tzinfo=kst),
+        snippet="",
+        collected_at=datetime(2026, 12, 30, 12, 0, tzinfo=kst),
+    )
+
+
+def test_news_duplicate_url_of_symbol_raises(session: Session) -> None:
+    first, second = _symbol(), _symbol("000660")
+    session.add_all([first, second])
+    session.flush()
+    # 같은 기사가 두 종목에 걸리면 종목마다 저장한다
+    session.add_all(
+        [
+            _news(first.id, "https://example.com/a"),
+            _news(first.id, "https://example.com/b"),
+            _news(second.id, "https://example.com/a"),
+        ]
+    )
+    session.flush()
+    session.add(_news(first.id, "https://example.com/a"))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_news_keeps_utc_time_and_unknown_symbol_raises(session: Session) -> None:
+    symbol = _symbol()
+    session.add(symbol)
+    session.flush()
+    news = _news(symbol.id, "https://example.com/a")
+    session.add(news)
+    session.commit()
+    session.expire_all()
+    assert news.published_at == datetime(2026, 12, 30, 0, 30, tzinfo=UTC)
+    assert news.published_at.tzinfo is UTC
+    assert news.snippet == ""
+    session.add(_news(999, "https://example.com/a"))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def _summary(symbol_id: int, day: date, summary: str = "실적 기대가 커졌다") -> NewsSummary:
+    return NewsSummary(
+        symbol_id=symbol_id,
+        date=day,
+        summary=summary,
+        sentiment="positive",
+        model="gemini-helium",
+    )
+
+
+def test_news_summary_duplicate_date_raises(session: Session) -> None:
+    symbol = _symbol()
+    session.add(symbol)
+    session.flush()
+    session.add_all(
+        [_summary(symbol.id, date(2026, 12, 29)), _summary(symbol.id, date(2026, 12, 30))]
+    )
+    session.commit()
+    session.expire_all()
+    saved = session.get(NewsSummary, (symbol.id, date(2026, 12, 30)))
+    assert (saved.summary, saved.sentiment, saved.model) == (
+        "실적 기대가 커졌다",
+        "positive",
+        "gemini-helium",
+    )
+    session.expunge_all()
+    session.add(_summary(symbol.id, date(2026, 12, 30), "다시 만든 요약"))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_news_summary_unknown_symbol_raises(session: Session) -> None:
+    session.add(_summary(999, date(2026, 12, 30)))
     with pytest.raises(IntegrityError):
         session.flush()
 
