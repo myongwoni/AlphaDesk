@@ -7,7 +7,14 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from alpha_desk import routing
-from alpha_desk.collectors import JobContext, JobResult, merge_results, prices, years_before
+from alpha_desk.collectors import (
+    FormatChange,
+    JobContext,
+    JobResult,
+    merge_results,
+    prices,
+    years_before,
+)
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
 from alpha_desk.domain import (
@@ -369,6 +376,7 @@ def test_collect_first_load_switch_on_format_changed_keeps_the_trace(
         adapters=("kiwoom", "yahoo"),
         error_kind=ErrorKind.FORMAT_CHANGED,
         raw_response="원본",
+        format_changes=(FormatChange("kiwoom", "종가 없음"),),
     )
     assert _symbol(session, symbol_id).price_source == "yahoo"
     assert "kiwoom" in caplog.text and "종가 없음" in caplog.text
@@ -394,6 +402,7 @@ def test_collect_format_changed_then_temporary_error_fails_as_format_changed(
         adapters=("kiwoom", "yahoo"),
         error_kind=ErrorKind.FORMAT_CHANGED,
         raw_response="원본",
+        format_changes=(FormatChange("kiwoom", "종가 없음"),),
     )
     assert _symbol(session, symbol_id).price_source is None
 
@@ -455,6 +464,7 @@ def test_collect_one_symbol_failure_keeps_the_rest_going(
         adapters=("kiwoom",),
         error_kind=ErrorKind.FORMAT_CHANGED,
         raw_response='{"stk_dt_pole_chart_qry": [{}]}',
+        format_changes=(FormatChange("kiwoom", "종가 없음"),),
     )
     assert (len(_stored(session, first)), len(_stored(session, last))) == (10, 8)
     assert _stored(session, broken) == []
@@ -640,6 +650,39 @@ def test_merge_results_sums_and_prefers_format_changed() -> None:
         raw_response="원본",
     )
     assert merge_results() == JobResult()
+
+
+def test_merge_results_joins_format_changes_and_notes_once() -> None:
+    kiwoom, dart = FormatChange("kiwoom", "종가 없음"), FormatChange("dart", "list 없음")
+    first = JobResult(format_changes=(kiwoom,), notes=("알림 실패: telegram(급등락)",))
+    # 원인이 다르면 같은 어댑터라도 다른 건이다
+    second = JobResult(format_changes=(dart, kiwoom, FormatChange("kiwoom", "날짜 없음")))
+    third = JobResult(notes=("알림 실패: telegram(급등락)", "알림 실패: discord(공시)"))
+
+    merged = merge_results(first, second, third)
+
+    assert merged.format_changes == (kiwoom, dart, FormatChange("kiwoom", "날짜 없음"))
+    assert merged.notes == ("알림 실패: telegram(급등락)", "알림 실패: discord(공시)")
+    # 원본 응답은 하나만 남아도 형식 변경은 모두 남는다
+    changed = [
+        JobResult(error_kind=ErrorKind.FORMAT_CHANGED, raw_response=name, format_changes=(change,))
+        for name, change in (("키움 원본", kiwoom), ("다트 원본", dart))
+    ]
+    merged = merge_results(*changed)
+    assert (merged.raw_response, merged.format_changes) == ("키움 원본", (kiwoom, dart))
+
+
+def test_collect_other_errors_carry_no_format_changes(
+    monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
+) -> None:
+    kiwoom = FakeSource("kiwoom", {})
+    kiwoom.errors["005930"] = TemporaryError("kiwoom", "daily_bars", "시간 초과")
+    _register(monkeypatch, config, kiwoom)
+    _add_symbol(session, Market.KR, "005930")
+
+    result = prices.collect(context, Market.KR, TODAY)
+
+    assert (result.error_kind, result.format_changes) == (ErrorKind.TEMPORARY, ())
 
 
 def test_collect_kr_job_records_run_with_adapter(

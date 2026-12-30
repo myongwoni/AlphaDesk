@@ -8,7 +8,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from alpha_desk import routing, settings
-from alpha_desk.collectors import JobContext, JobResult, merge_results, years_before
+from alpha_desk.collectors import (
+    JobContext,
+    JobResult,
+    format_changes_from,
+    merge_results,
+    years_before,
+)
 from alpha_desk.domain import (
     AdapterError,
     DataKind,
@@ -80,6 +86,7 @@ def _collect_symbol(
             adapters=tuple(used),
             error_kind=exc.kind,
             raw_response=exc.raw_response if isinstance(exc, FormatChangedError) else None,
+            format_changes=format_changes_from(exc),
         )
     for flow in flows:
         session.merge(
@@ -97,6 +104,7 @@ def _collect_symbol(
         adapters=tuple(used),
         error_kind=None if skipped is None else skipped.kind,
         raw_response=None if skipped is None else skipped.raw_response,
+        format_changes=format_changes_from(skipped),
     )
 
 

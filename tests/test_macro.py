@@ -6,7 +6,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from alpha_desk import models, routing, settings
-from alpha_desk.collectors import JobContext, JobResult, macro
+from alpha_desk.collectors import FormatChange, JobContext, JobResult, macro
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
 from alpha_desk.domain import (
@@ -351,6 +351,7 @@ def test_collect_partial_failure_continues_and_reports_failed_series(
         adapters=("ecos", "fred"),
         error_kind=ErrorKind.FORMAT_CHANGED,  # 형식 변경을 앞세운다
         raw_response="원본",
+        format_changes=(FormatChange("fred", "x"),),  # 일시 장애는 싣지 않는다
     )
     assert _stored(session, usd_krw) == [(TODAY, 1450.0)]
     assert "거시지표 KR_BASE_RATE 실패" in caplog.text

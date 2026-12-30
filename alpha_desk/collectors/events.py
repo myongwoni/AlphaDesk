@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from alpha_desk import domain, models, routing, settings
-from alpha_desk.collectors import KST, JobContext, JobResult, merge_results
+from alpha_desk.collectors import KST, JobContext, JobResult, format_changes_from, merge_results
 from alpha_desk.domain import (
     AdapterError,
     ErrorKind,
@@ -143,6 +143,7 @@ def _collect_adapter(
             adapters=(name,),
             error_kind=exc.kind,
             raw_response=exc.raw_response if isinstance(exc, FormatChangedError) else None,
+            format_changes=format_changes_from(exc),
         )
     planned = [event for item in received if (event := _release_event(name, own, item))]
     with context.session_factory() as session:

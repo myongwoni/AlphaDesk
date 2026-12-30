@@ -9,11 +9,13 @@ from alpha_desk import settings
 from alpha_desk.adapters.bea import BeaAdapter
 from alpha_desk.adapters.bls import BlsAdapter
 from alpha_desk.adapters.dart import DartAdapter
+from alpha_desk.adapters.discord import DiscordAdapter
 from alpha_desk.adapters.ecos import EcosAdapter
 from alpha_desk.adapters.edgar import EdgarAdapter
 from alpha_desk.adapters.fred import FredAdapter
 from alpha_desk.adapters.goldapi import GoldApiAdapter
 from alpha_desk.adapters.kiwoom import KiwoomAdapter
+from alpha_desk.adapters.telegram import TelegramAdapter
 from alpha_desk.adapters.yahoo import YahooAdapter
 from alpha_desk.config import Config
 from alpha_desk.domain import DataKind, Market, SymbolKind
@@ -32,7 +34,12 @@ ADAPTER_FACTORIES: list[Callable[[Config], Adapter]] = [
     GoldApiAdapter,
     BlsAdapter,
     BeaAdapter,
+    TelegramAdapter,
+    DiscordAdapter,
 ]
+
+# 알림 채널의 어댑터 이름. 이 순서로 보낸다
+NOTIFIER_NAMES: tuple[str, ...] = ("telegram", "discord")
 
 _adapters: dict[str, Adapter] = {}
 
@@ -54,6 +61,12 @@ def adapters() -> list[Adapter]:
 def get(name: str) -> Adapter | None:
     """이름으로 어댑터를 찾는다. 등록되지 않았으면 `None`이다."""
     return _adapters.get(name)
+
+
+def notifiers() -> list[Adapter]:
+    """알림을 보낼 채널(`Notifier`). 등록되지 않았거나 설정되지 않은 채널은 건너뛴다."""
+    found = [_adapters[name] for name in NOTIFIER_NAMES if name in _adapters]
+    return [adapter for adapter in found if adapter.available()]
 
 
 def route(session: Session, data_kind: DataKind, market: Market, kind: SymbolKind) -> list[Adapter]:

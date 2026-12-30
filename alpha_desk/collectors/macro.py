@@ -9,7 +9,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from alpha_desk import domain, models, routing, settings
-from alpha_desk.collectors import KST, JobContext, JobResult, merge_results, years_before
+from alpha_desk.collectors import (
+    KST,
+    JobContext,
+    JobResult,
+    format_changes_from,
+    merge_results,
+    years_before,
+)
 from alpha_desk.domain import AdapterError, ErrorKind, FormatChangedError, MacroFrequency
 from alpha_desk.ports import MacroSource
 
@@ -72,6 +79,7 @@ def _collect_series(session: Session, series_id: int, today: dt.date, years: int
             adapters=(adapter.name,),
             error_kind=exc.kind,
             raw_response=exc.raw_response if isinstance(exc, FormatChangedError) else None,
+            format_changes=format_changes_from(exc),
         )
     row_count = _store(session, series.id, _valid_points(series.code, points, today))
     session.commit()

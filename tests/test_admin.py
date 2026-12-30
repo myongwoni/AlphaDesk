@@ -1,13 +1,14 @@
 import datetime as dt
 import re
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from alpha_desk import queries, routing
+from alpha_desk import queries, routing, web
 from alpha_desk.adapters.bea import BeaAdapter
 from alpha_desk.adapters.bls import BlsAdapter
 from alpha_desk.adapters.dart import DartAdapter
@@ -31,6 +32,7 @@ from alpha_desk.models import CollectRun, PriceDaily, Symbol
 from alpha_desk.web.app import create_app
 
 ORIGIN = {"Origin": "http://127.0.0.1:8000"}
+STATIC = Path(web.__file__).parent / "static"
 
 
 class FakeAdapter:
@@ -605,6 +607,10 @@ def test_failed_targets_reads_only_failed_target_message() -> None:
 
     targets = queries.failed_targets(run(RunStatus.FAILED, "실패한 대상: KR:005930, US:AAPL"))
     assert targets == {"KR:005930", "US:AAPL"}
+    # 다음 줄에 덧붙인 알림 실패 문구는 대상으로 읽지 않는다
+    noted = run(RunStatus.FAILED, "실패한 대상: KR:005930, US:AAPL\n알림 실패: telegram(급등락)")
+    assert queries.failed_targets(noted) == {"KR:005930", "US:AAPL"}
+    assert queries.failed_targets(run(RunStatus.FAILED, "터짐\n알림 실패: 내부 오류")) == set()
     assert queries.failed_targets(run(RunStatus.FAILED, "이전 실행이 중단됨")) == set()
     assert queries.failed_targets(run(RunStatus.SUCCESS, None)) == set()
     assert queries.failed_targets(None) == set()
@@ -758,6 +764,55 @@ def test_collect_page_shows_format_change_on_success_run(
     failed = client.get("/admin/collect?failed=1").text
     assert "형식 변경(다른 어댑터가 대신 수집)" not in failed
     assert "실패한 수집 이력이 없습니다" in failed
+
+
+def test_collect_page_shows_alert_failure_of_success_run(
+    app: FastAPI, client: TestClient, add_run: Callable[..., None]
+) -> None:
+    # 수집은 성공했지만 알림을 보내지 못한 실행. 이력에는 덧붙인 문구만 남는다
+    add_run(
+        RunStatus.SUCCESS,
+        row_count=7,
+        error_message="알림 실패: telegram(공시)\n알림 실패: discord(급등락)",
+    )
+    page = client.get("/admin/collect").text
+    assert '<span class="badge warn">알림 실패</span> telegram(공시)</p>' in page
+    assert '<span class="badge warn">알림 실패</span> discord(급등락)</p>' in page
+    assert "error-box" not in page  # 작업은 실패가 아니다
+    assert "수집 정상" in page
+    # "실패만 보기"는 작업의 실패만 고른다
+    failed = client.get("/admin/collect?failed=1").text
+    assert "telegram(공시)" not in failed and "실패한 수집 이력이 없습니다" in failed
+
+
+def test_collect_page_shows_cause_and_alert_failure_of_failed_run(
+    app: FastAPI, client: TestClient, add_run: Callable[..., None]
+) -> None:
+    add_run(
+        RunStatus.FAILED,
+        error_message="실패한 대상: KR:000010, KR:000020\n알림 실패: telegram(급등락)",
+    )
+    page = client.get("/admin/collect?failed=1").text
+    assert '<p class="error-box">실패한 대상: KR:000010, KR:000020</p>' in page
+    assert '<span class="badge warn">알림 실패</span> telegram(급등락)</p>' in page
+
+
+def test_collect_page_keeps_lines_and_escapes_run_message(
+    app: FastAPI, client: TestClient, add_run: Callable[..., None]
+) -> None:
+    add_run(
+        RunStatus.FAILED,
+        error_kind=ErrorKind.UNEXPECTED,
+        error_message="첫 줄 <b>굵게</b>\n둘째 줄\n알림 실패: <i>discord</i>(공시)",
+    )
+    page = client.get("/admin/collect").text
+    # 원인의 줄바꿈은 그대로 두고 CSS(`white-space: pre-line`)가 줄마다 보여 준다
+    assert "<b>unexpected</b> · 첫 줄 &lt;b&gt;굵게&lt;/b&gt;\n둘째 줄</p>" in page
+    assert "알림 실패</span> &lt;i&gt;discord&lt;/i&gt;(공시)</p>" in page
+    assert "<b>굵게</b>" not in page and "<i>discord</i>" not in page
+    css = (STATIC / "app.css").read_text(encoding="utf-8")
+    box = re.search(r"\.error-box \{(.*?)\}", css, re.DOTALL)
+    assert box is not None and "white-space: pre-line" in box.group(1)
 
 
 def test_collect_page_plain_success_run_has_no_extra_row(

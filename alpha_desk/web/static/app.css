@@ -178,7 +178,11 @@ table.data { width: 100%; border-collapse: collapse; white-space: nowrap; }
 .data tr:last-child td { border-bottom: 0; }
 .data .num { text-align: right; }
 .data tbody tr:hover { background: var(--surface-2); }
+/* 강조하는 줄(대시보드의 급등락 종목). 색만으로 구분하지 않게 등락률을 굵게도 적는다 */
 .data tr.hl { background: var(--row-hl); }
+/* 마우스를 올려도 강조가 줄의 hover 배경에 덮이지 않게 한다 */
+.data tbody tr.hl:hover { background: var(--row-hl); }
+.data tr.hl td.big { font-weight: 700; }
 .data .sub { color: var(--muted); font-size: 12px; margin-left: 6px; }
 .data td.wrap { white-space: normal; min-width: 220px; }
 
@@ -272,8 +276,10 @@ input, select, textarea {
   border-left: 3px solid var(--fail);
   border-radius: 4px;
   font-size: 12px;
-  white-space: normal;
+  white-space: pre-line; /* 여러 줄인 원인을 줄마다 보여 준다 */
 }
+/* 수집 이력의 덧붙인 문구(형식 변경, 알림 실패). 줄바꿈을 지킨다 */
+.note.lines { white-space: pre-line; }
 
 /* ----- 차트 ----- */
 .chart { height: 380px; }

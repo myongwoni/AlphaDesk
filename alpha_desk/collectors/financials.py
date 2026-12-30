@@ -14,6 +14,7 @@ from alpha_desk.collectors import (
     JobResult,
     ensure_identifier,
     fetch_first,
+    format_changes_from,
     merge_results,
     watch_stock_ids,
 )
@@ -90,6 +91,7 @@ def _collect_symbol(
             adapters=tuple(used),
             error_kind=exc.kind,
             raw_response=exc.raw_response if isinstance(exc, FormatChangedError) else None,
+            format_changes=format_changes_from(exc),
         )
     row_count = _store(session, symbol.id, adapter.name, items)
     session.commit()
@@ -98,6 +100,7 @@ def _collect_symbol(
         adapters=tuple(used),
         error_kind=None if skipped is None else skipped.kind,
         raw_response=None if skipped is None else skipped.raw_response,
+        format_changes=format_changes_from(skipped),
     )
 
 

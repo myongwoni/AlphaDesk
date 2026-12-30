@@ -116,6 +116,15 @@ class MacroDisplay(StrEnum):
     YOY = "yoy"
 
 
+class AlertKind(StrEnum):
+    """알림의 종류. 발송 기록(`alert_log.kind`)에 남긴다."""
+
+    DISCLOSURE = "disclosure"
+    MOVE = "move"
+    BRIEFING = "briefing"
+    FORMAT_CHANGED = "format_changed"
+
+
 # --- 공통 데이터 형식 (값을 바꿀 수 없다. "(선택)" 항목만 None을 허용한다) ---
 
 

@@ -28,6 +28,10 @@ class Config(BaseSettings):
     fred_api_key: str | None = Field(default=None, repr=False)
     goldapi_api_key: str | None = Field(default=None, repr=False)
     user_email: str | None = Field(default=None, repr=False)  # BLS 요청에 표기할 연락처
+    # 알림 채널. 텔레그램은 토큰과 채팅 ID가 둘 다 있어야 설정된 것이다. 웹훅은 주소가 곧 비밀값이다
+    telegram_bot_token: str | None = Field(default=None, repr=False)
+    telegram_chat_id: str | None = Field(default=None, repr=False)
+    discord_webhook_url: str | None = Field(default=None, repr=False)
 
     @field_validator("db_path", mode="before")
     @classmethod
@@ -46,6 +50,9 @@ class Config(BaseSettings):
         "fred_api_key",
         "goldapi_api_key",
         "user_email",
+        "telegram_bot_token",
+        "telegram_chat_id",
+        "discord_webhook_url",
         mode="before",
     )
     @classmethod

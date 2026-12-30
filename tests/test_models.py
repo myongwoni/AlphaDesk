@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from alpha_desk.models import (
+    AlertLog,
     Base,
     CollectRun,
     Disclosure,
@@ -64,6 +65,43 @@ def test_collect_run_keeps_utc_time(session: Session) -> None:
     assert run.started_at == datetime(2026, 1, 2, 0, 0, tzinfo=UTC)
     assert run.started_at.tzinfo is UTC
     assert run.row_count == 0
+
+
+def _alert(kind: str, dedup_key: str, channel: str) -> AlertLog:
+    kst = timezone(timedelta(hours=9))
+    return AlertLog(
+        kind=kind,
+        dedup_key=dedup_key,
+        channel=channel,
+        title="📢 공시 · 삼성전자 (005930)",
+        sent_at=datetime(2026, 12, 24, 15, 42, tzinfo=kst),
+    )
+
+
+def test_alert_log_duplicate_key_raises(session: Session) -> None:
+    # 종류, 키, 채널 가운데 하나라도 다르면 따로 남긴다
+    session.add_all(
+        [
+            _alert("disclosure", "dart:20261224000123", "telegram"),
+            _alert("disclosure", "dart:20261224000123", "discord"),
+            _alert("disclosure", "dart:20261224000124", "telegram"),
+            _alert("move", "dart:20261224000123", "telegram"),
+        ]
+    )
+    session.flush()
+    session.add(_alert("disclosure", "dart:20261224000123", "telegram"))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_alert_log_keeps_utc_time(session: Session) -> None:
+    alert = _alert("move", "KR:005930:2026-12-24", "telegram")
+    session.add(alert)
+    session.commit()
+    session.expire_all()
+    assert alert.sent_at == datetime(2026, 12, 24, 6, 42, tzinfo=UTC)
+    assert alert.sent_at.tzinfo is UTC
+    assert alert.title == "📢 공시 · 삼성전자 (005930)"
 
 
 def _disclosure(symbol_id: int, source: str, source_id: str) -> Disclosure:

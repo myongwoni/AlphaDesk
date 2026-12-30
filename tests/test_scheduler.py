@@ -1,15 +1,26 @@
 import datetime as dt
+import logging
 import threading
 import time
+from collections.abc import Callable
 
 import pytest
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from alpha_desk import routing, settings
+from alpha_desk import alerts, queries, routing, settings
+from alpha_desk.collectors import FormatChange, disclosures, flows, prices
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
-from alpha_desk.domain import AuthError, ErrorKind, FormatChangedError, RunStatus
+from alpha_desk.domain import (
+    AuthError,
+    ErrorKind,
+    FormatChangedError,
+    Market,
+    Message,
+    RunStatus,
+    TemporaryError,
+)
 from alpha_desk.models import CollectRun
 from alpha_desk.scheduler import (
     JOBS,
@@ -21,7 +32,11 @@ from alpha_desk.scheduler import (
     Schedule,
     Scheduler,
     cleanup,
+    collect_kr,
+    collect_us,
     delete_old_runs,
+    disclosures_kr,
+    disclosures_us,
     every_30_minutes,
     fail_stale_runs,
 )
@@ -358,6 +373,231 @@ def test_run_now_with_running_scheduler_runs_after_running_job(
         scheduler.shutdown(wait_seconds=5)
     assert job.calls == [{}, {"only_new": True}]
     assert [run.status for run in _runs(session)][1:] == [RunStatus.SUCCESS, RunStatus.SUCCESS]
+
+
+# --- 알림 연결 ---
+
+
+class _FakeNotifier:
+    """받은 메시지를 적어 두는 가짜 알림 채널. `error`를 넣으면 보낼 때 그 오류를 낸다."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.sent: list[Message] = []
+        self.error: Exception | None = None
+
+    def available(self) -> bool:
+        return True
+
+    def check(self) -> None:
+        return None
+
+    def send(self, message: Message) -> None:
+        if self.error is not None:
+            raise self.error
+        self.sent.append(message)
+
+
+@pytest.fixture
+def notifier(monkeypatch: pytest.MonkeyPatch, config: Config) -> _FakeNotifier:
+    """설정된 채널 하나(telegram)."""
+    fake = _FakeNotifier("telegram")
+    monkeypatch.setattr(routing, "ADAPTER_FACTORIES", [lambda _config: fake])
+    routing.register_adapters(config)
+    return fake
+
+
+@pytest.fixture
+def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Market]]:
+    """수집기와 알림을 가짜로 바꾸고, 불린 순서를 적어 둔다. 알림은 실패 문구를 돌려준다."""
+    seen: list[tuple[str, Market]] = []
+
+    def collector(name: str, row_count: int) -> Callable[..., JobResult]:
+        def collect(_context: JobContext, *args: object) -> JobResult:
+            # 수급은 시장을 받지 않는다(국내뿐이다)
+            market = args[0] if isinstance(args[0], Market) else Market.KR
+            seen.append((name, market))
+            return JobResult(row_count=row_count, adapters=(name,))
+
+        return collect
+
+    def sender(name: str) -> Callable[..., tuple[str, ...]]:
+        def send(_context: JobContext, market: Market, now: dt.datetime) -> tuple[str, ...]:
+            assert now.tzinfo is not None
+            seen.append((name, market))
+            return (f"알림 실패: telegram({name})",)
+
+        return send
+
+    monkeypatch.setattr(prices, "collect", collector("일봉", 3))
+    monkeypatch.setattr(flows, "collect", collector("수급", 2))
+    monkeypatch.setattr(disclosures, "collect", collector("공시", 1))
+    monkeypatch.setattr(alerts, "send_moves", sender("급등락"))
+    monkeypatch.setattr(alerts, "send_disclosures", sender("공시 알림"))
+    return seen
+
+
+def test_collect_jobs_send_moves_after_bars(
+    context: JobContext, calls: list[tuple[str, Market]]
+) -> None:
+    kr = collect_kr(context)
+    assert calls == [("일봉", Market.KR), ("급등락", Market.KR), ("수급", Market.KR)]
+    assert (kr.row_count, kr.adapters) == (5, ("일봉", "수급"))
+    assert kr.notes == ("알림 실패: telegram(급등락)",)
+
+    calls.clear()
+    us = collect_us(context)
+    assert calls == [("일봉", Market.US), ("급등락", Market.US)]
+    assert (us.row_count, us.notes) == (3, ("알림 실패: telegram(급등락)",))
+
+
+def test_disclosure_jobs_send_disclosures_after_collecting(
+    context: JobContext, calls: list[tuple[str, Market]]
+) -> None:
+    kr = disclosures_kr(context)
+    us = disclosures_us(context)
+    assert calls == [
+        ("공시", Market.KR),
+        ("공시 알림", Market.KR),
+        ("공시", Market.US),
+        ("공시 알림", Market.US),
+    ]
+    assert (kr.row_count, kr.notes) == (1, ("알림 실패: telegram(공시 알림)",))
+    assert us.notes == kr.notes
+
+
+def test_alert_unexpected_error_keeps_collected_result(
+    monkeypatch: pytest.MonkeyPatch,
+    context: JobContext,
+    session: Session,
+    calls: list[tuple[str, Market]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def boom(*_args: object) -> tuple[str, ...]:
+        raise RuntimeError("알림 조립 오류")
+
+    monkeypatch.setattr(alerts, "send_moves", boom)
+    with caplog.at_level(logging.ERROR, logger="alpha_desk.scheduler"):
+        _scheduler(context, collect_kr).run_job("sample")
+
+    (run,) = _runs(session)
+    assert (run.status, run.row_count, run.error_kind) == (RunStatus.SUCCESS, 5, None)
+    assert run.error_message == "알림 실패: 내부 오류"
+    assert calls == [("일봉", Market.KR), ("수급", Market.KR)]  # 남은 단계도 실행한다
+    assert "알림 발송 중 내부 오류" in caplog.text and "알림 조립 오류" in caplog.text
+
+
+def test_run_job_notes_are_recorded_without_changing_status(
+    context: JobContext, session: Session
+) -> None:
+    notes = ("알림 실패: telegram(급등락)", "알림 실패: discord(급등락)")
+    _scheduler(context, lambda _: JobResult(row_count=3, notes=notes)).run_job("sample")
+    (run,) = _runs(session)
+    assert (run.status, run.row_count, run.error_kind) == (RunStatus.SUCCESS, 3, None)
+    assert run.error_message == "알림 실패: telegram(급등락)\n알림 실패: discord(급등락)"
+
+
+def test_run_job_notes_follow_failed_targets_on_next_line(
+    context: JobContext, session: Session
+) -> None:
+    result = JobResult(
+        failed_targets=("KR:005930", "US:AAPL"),
+        error_kind=ErrorKind.TEMPORARY,
+        notes=("알림 실패: telegram(급등락)",),
+    )
+    _scheduler(context, lambda _: result).run_job("sample")
+    (run,) = _runs(session)
+    assert (run.status, run.error_kind) == (RunStatus.FAILED, ErrorKind.TEMPORARY)
+    assert run.error_message == "실패한 대상: KR:005930, US:AAPL\n알림 실패: telegram(급등락)"
+    assert queries.failed_targets(run) == {"KR:005930", "US:AAPL"}  # 첫 줄만 읽는다
+
+
+def test_run_job_format_changed_exception_sends_alert(
+    context: JobContext, session: Session, notifier: _FakeNotifier
+) -> None:
+    def boom(_: JobContext) -> JobResult:
+        raise FormatChangedError("kiwoom", "daily_bars", "종가 없음", raw_response="원본")
+
+    _scheduler(context, boom).run_job("sample")
+
+    (message,) = notifier.sent
+    lines = [line for section in message.sections for line in section.lines]
+    text = "\n".join([message.title, *lines])
+    assert "kiwoom" in text and "시험 작업" in text and "종가 없음" in text
+    (run,) = _runs(session)
+    assert (run.status, run.error_kind) == (RunStatus.FAILED, ErrorKind.FORMAT_CHANGED)
+    assert "종가 없음" in run.error_message and "알림 실패" not in run.error_message
+
+
+def test_run_job_format_changes_in_result_send_alert(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    seen: list[tuple[str, tuple[FormatChange, ...]]] = []
+
+    def send(
+        _context: JobContext, label: str, changes: tuple[FormatChange, ...], now: dt.datetime
+    ) -> tuple[str, ...]:
+        assert now.tzinfo is not None
+        seen.append((label, changes))
+        return ("알림 실패: discord(형식 변경)",)
+
+    monkeypatch.setattr(alerts, "send_format_changes", send)
+    changes = (FormatChange("kiwoom", "종가 없음"), FormatChange("dart", "목록 없음"))
+    # 다른 어댑터가 대신 받아 성공한 경우다. 작업이 모은 문구 뒤에 형식 변경 알림의 문구가 온다
+    result = JobResult(
+        row_count=4,
+        error_kind=ErrorKind.FORMAT_CHANGED,
+        raw_response="원본",
+        format_changes=changes,
+        notes=("알림 실패: telegram(급등락)",),
+    )
+    _scheduler(context, lambda _: result).run_job("sample")
+
+    assert seen == [("시험 작업", changes)]
+    (run,) = _runs(session)
+    assert (run.status, run.row_count, run.raw_response) == (RunStatus.SUCCESS, 4, "원본")
+    assert run.error_message == "알림 실패: telegram(급등락)\n알림 실패: discord(형식 변경)"
+
+
+def test_run_job_without_format_changes_sends_no_alert(
+    context: JobContext, session: Session, notifier: _FakeNotifier
+) -> None:
+    def boom(_: JobContext) -> JobResult:
+        raise AuthError("kiwoom", "daily_bars", "키 만료")
+
+    scheduler = _scheduler(context, boom)
+    scheduler.run_job("sample")
+    scheduler = _scheduler(context, lambda _: JobResult(failed_targets=("KR:005930",)))
+    scheduler.run_job("sample")
+    assert notifier.sent == []
+    assert [run.status for run in _runs(session)] == [RunStatus.FAILED, RunStatus.FAILED]
+
+
+@pytest.mark.parametrize(
+    ("error", "note"),
+    [
+        (TemporaryError("telegram", "send", "서버 오류"), "알림 실패: telegram(형식 변경)"),
+        (RuntimeError("알림 조립 오류"), "알림 실패: 내부 오류"),
+    ],
+)
+def test_run_job_format_change_alert_failure_does_not_block_recording(
+    context: JobContext, session: Session, notifier: _FakeNotifier, error: Exception, note: str
+) -> None:
+    notifier.error = error
+
+    def boom(_: JobContext) -> JobResult:
+        raise FormatChangedError("kiwoom", "daily_bars", "종가 없음", raw_response="원본")
+
+    assert _scheduler(context, boom).run_job("sample") is True
+    (run,) = _runs(session)
+    assert (run.status, run.error_kind, run.adapter, run.raw_response) == (
+        RunStatus.FAILED,
+        ErrorKind.FORMAT_CHANGED,
+        "kiwoom",
+        "원본",
+    )
+    first, second = run.error_message.split("\n")
+    assert "종가 없음" in first and second == note
 
 
 def test_cleanup_without_retention_deletes_nothing(context: JobContext, session: Session) -> None:

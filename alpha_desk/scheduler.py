@@ -15,7 +15,7 @@ from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from alpha_desk import settings
+from alpha_desk import alerts, settings
 from alpha_desk.collectors import (
     KST,
     JobContext,
@@ -24,6 +24,7 @@ from alpha_desk.collectors import (
     events,
     financials,
     flows,
+    format_changes_from,
     macro,
     merge_results,
     prices,
@@ -35,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 SHUTDOWN_WAIT_SECONDS = 30
 STALE_RUN_MESSAGE = "이전 실행이 중단됨"
+ALERT_ERROR_NOTE = "알림 실패: 내부 오류"
 
 
 @dataclass(frozen=True)
@@ -110,26 +112,53 @@ def cleanup(context: JobContext) -> JobResult:
     return JobResult(row_count=deleted)
 
 
-def collect_kr(context: JobContext) -> JobResult:
-    """국내 수집. 단계를 차례로 실행하고 결과를 합친다."""
+def _alert(send: Callable[[], tuple[str, ...]]) -> JobResult:
+    """알림을 보내고, 수집 이력에 덧붙일 실패 문구를 `notes`에 담아 돌려준다.
+
+    알림은 수집 결과를 저장한 뒤에 보낸다. 알림에서 난 오류가 저장된 수집을 실패로 만들지
+    않도록, 발송 함수가 잡지 않는 예외(어댑터 오류가 아닌 것)를 여기 한 곳에서 잡는다.
+    """
+    try:
+        return JobResult(notes=send())
+    except Exception:  # 작업 실행 틀의 일부다. 로그에 남기고 이력에 문구로 알린다
+        logger.exception("알림 발송 중 내부 오류")
+        return JobResult(notes=(ALERT_ERROR_NOTE,))
+
+
+def _collect_bars(context: JobContext, market: Market) -> JobResult:
+    """일봉을 수집한 뒤 급등락을 알린다."""
     today = dt.datetime.now(KST).date()
-    return merge_results(prices.collect(context, Market.KR, today), flows.collect(context, today))
+    result = prices.collect(context, market, today)
+    moves = _alert(lambda: alerts.send_moves(context, market, dt.datetime.now(dt.UTC)))
+    return merge_results(result, moves)
+
+
+def _collect_disclosures(context: JobContext, market: Market) -> JobResult:
+    """공시를 수집한 뒤 새 공시를 알린다."""
+    result = disclosures.collect(context, market, dt.datetime.now(dt.UTC))
+    sent = _alert(lambda: alerts.send_disclosures(context, market, dt.datetime.now(dt.UTC)))
+    return merge_results(result, sent)
+
+
+def collect_kr(context: JobContext) -> JobResult:
+    """국내 수집. 단계를 차례로 실행하고 결과를 합친다. 급등락 알림은 일봉 바로 뒤에 보낸다."""
+    bars = _collect_bars(context, Market.KR)
+    return merge_results(bars, flows.collect(context, dt.datetime.now(KST).date()))
 
 
 def collect_us(context: JobContext) -> JobResult:
     """미국 수집. 한국시간 아침에 실행하므로 요청 종료일은 한국시간 오늘이면 충분하다."""
-    today = dt.datetime.now(KST).date()
-    return merge_results(prices.collect(context, Market.US, today))
+    return _collect_bars(context, Market.US)
 
 
 def disclosures_kr(context: JobContext) -> JobResult:
     """국내 공시 수집."""
-    return disclosures.collect(context, Market.KR, dt.datetime.now(dt.UTC))
+    return _collect_disclosures(context, Market.KR)
 
 
 def disclosures_us(context: JobContext) -> JobResult:
     """미국 공시 수집."""
-    return disclosures.collect(context, Market.US, dt.datetime.now(dt.UTC))
+    return _collect_disclosures(context, Market.US)
 
 
 def collect_financials(context: JobContext, only_new: bool = False) -> JobResult:
@@ -276,40 +305,42 @@ class Scheduler:
                 result = job.func(self._context, **options)
             except Exception as exc:  # 작업 실행 틀은 모든 예외를 이력에 남기고 삼킨다
                 logger.exception("작업 %s 실패", name)
-                kind = exc.kind if isinstance(exc, AdapterError) else ErrorKind.UNEXPECTED
-                self._record_finish(
-                    run_id,
-                    RunStatus.FAILED,
-                    adapter=exc.adapter if isinstance(exc, AdapterError) else None,
-                    error_kind=kind,
-                    error_message=str(exc) or repr(exc),
+                error = exc if isinstance(exc, AdapterError) else None
+                status, message = RunStatus.FAILED, str(exc) or repr(exc)
+                result = JobResult(
+                    adapters=(error.adapter,) if error else (),
+                    error_kind=error.kind if error else ErrorKind.UNEXPECTED,
                     raw_response=exc.raw_response if isinstance(exc, FormatChangedError) else None,
+                    format_changes=format_changes_from(error),
                 )
             else:
-                adapter = ", ".join(result.adapters) or None
                 if result.failed_targets:
+                    status = RunStatus.FAILED
                     message = "실패한 대상: " + ", ".join(result.failed_targets)
                     logger.warning("작업 %s: %s", name, message)
-                    self._record_finish(
-                        run_id,
-                        RunStatus.FAILED,
-                        row_count=result.row_count,
-                        adapter=adapter,
-                        error_kind=result.error_kind,
-                        error_message=message,
-                        raw_response=result.raw_response,
-                    )
                 else:
+                    status, message = RunStatus.SUCCESS, None
                     logger.info("작업 %s 성공: %d건", name, result.row_count)
-                    # 다른 어댑터가 대신 받아 성공했어도 형식 변경의 흔적은 이력에 남긴다
-                    self._record_finish(
-                        run_id,
-                        RunStatus.SUCCESS,
-                        row_count=result.row_count,
-                        adapter=adapter,
-                        error_kind=result.error_kind,
-                        raw_response=result.raw_response,
-                    )
+            notes = result.notes
+            if result.format_changes:
+                # 이력을 끝맺기 직전에 알린다. 여기서 난 오류는 이력 기록을 막지 않는다
+                now = dt.datetime.now(dt.UTC)
+                changes = result.format_changes
+                notes += _alert(
+                    lambda: alerts.send_format_changes(self._context, job.label, changes, now)
+                ).notes
+            # 첫 줄은 작업의 실패 원인, 다음 줄부터는 덧붙인 문구(알림 실패)다.
+            # 다른 어댑터가 대신 받아 성공했어도 형식 변경의 흔적(종류, 원본)은 이력에 남긴다
+            lines = [message] if message else []
+            self._record_finish(
+                run_id,
+                status,
+                row_count=result.row_count,
+                adapter=", ".join(result.adapters) or None,
+                error_kind=result.error_kind,
+                error_message="\n".join([*lines, *dict.fromkeys(notes)]) or None,
+                raw_response=result.raw_response,
+            )
         finally:
             self._locks[name].release()
 

@@ -199,3 +199,20 @@ class CollectRun(Base):
     error_kind: Mapped[str | None]
     error_message: Mapped[str | None]
     raw_response: Mapped[str | None]
+
+
+class AlertLog(Base):
+    """알림 발송 기록. 채널이 발송에 성공했을 때만 채널마다 한 줄을 남기고 지우지 않는다.
+
+    `channel`은 어댑터 이름, `title`은 서식을 입히기 전의 메시지 제목이다.
+    """
+
+    __tablename__ = "alert_log"
+    __table_args__ = (UniqueConstraint("kind", "dedup_key", "channel"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    dedup_key: Mapped[str]
+    channel: Mapped[str]
+    title: Mapped[str]
+    sent_at: Mapped[dt.datetime] = mapped_column(UtcDateTime)

@@ -20,6 +20,7 @@ from alpha_desk.domain import (
     SymbolKind,
 )
 from alpha_desk.models import (
+    AlertLog,
     CollectRun,
     Disclosure,
     Event,
@@ -45,6 +46,8 @@ EARNINGS_PERIODS = 8
 DISCLOSURE_LIMIT = 20
 # 대시보드의 최근 공시 구역에 싣는 건수
 DASHBOARD_DISCLOSURE_LIMIT = 10
+# 관리의 알림 화면에 싣는 발송 기록의 건수
+ALERT_LOG_LIMIT = 50
 # 투자 지표의 순이익 합에 쓰는 분기 수
 TRAILING_QUARTERS = 4
 # 연속한 네 분기의 첫 기말일과 마지막 기말일은 아홉 달쯤 떨어져 있다(273~276일).
@@ -202,16 +205,28 @@ def recent_runs(
     return list(session.scalars(query))
 
 
+def recent_alerts(session: Session, limit: int = ALERT_LOG_LIMIT) -> list[AlertLog]:
+    """알림 발송 기록을 최근 것부터 돌려준다."""
+    return list(
+        session.scalars(
+            select(AlertLog).order_by(AlertLog.sent_at.desc(), AlertLog.id.desc()).limit(limit)
+        )
+    )
+
+
 def failed_job_count(session: Session, jobs: Iterable[str]) -> int:
     """마지막 실행이 실패인 작업의 수."""
     return sum(run.status == RunStatus.FAILED for run in last_runs(session, jobs).values())
 
 
 def failed_targets(run: CollectRun | None) -> set[str]:
-    """실패한 실행이 남긴 실패 대상(`시장:코드`). 작업 실행 틀이 적는 문구를 여기서만 해석한다."""
+    """실패한 실행이 남긴 실패 대상(`시장:코드`). 작업 실행 틀이 적는 문구를 여기서만 해석한다.
+
+    첫 줄만 읽는다. 다음 줄부터는 덧붙인 문구(알림 실패 등)다.
+    """
     if run is None or run.status != RunStatus.FAILED:
         return set()
-    message = run.error_message or ""
+    message = (run.error_message or "").split("\n", 1)[0]
     if not message.startswith(FAILED_TARGETS_PREFIX):
         return set()
     return {target.strip() for target in message.removeprefix(FAILED_TARGETS_PREFIX).split(",")}

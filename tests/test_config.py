@@ -98,6 +98,33 @@ def test_config_repr_hides_m4_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.user_email == "USER_EMAIL-PLAIN"  # 값은 그대로 읽힌다
 
 
+def test_load_config_m5_keys_are_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "")  # `.env.example`을 그대로 복사한 경우
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "   ")
+    config = load_config(env_file=None)
+    assert config.telegram_bot_token is None and config.telegram_chat_id is None
+    assert config.discord_webhook_url is None
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", " 123:token\n")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234")
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", " https://discord.com/api/webhooks/1/abc ")
+    config = load_config(env_file=None)
+    assert (config.telegram_bot_token, config.telegram_chat_id) == ("123:token", "-1001234")
+    assert config.discord_webhook_url == "https://discord.com/api/webhooks/1/abc"
+
+
+def test_config_repr_hides_m5_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    names = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "DISCORD_WEBHOOK_URL")
+    for name in names:
+        monkeypatch.setenv(name, f"{name}-PLAIN")
+    config = load_config(env_file=None)
+    shown = f"{config!r} {config}"
+    assert not [name for name in names if f"{name}-PLAIN" in shown]
+    assert config.discord_webhook_url == "DISCORD_WEBHOOK_URL-PLAIN"  # 값은 그대로 읽힌다
+
+
 def test_load_config_strips_spaces_around_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DB_PATH", "data/alpha.db")
     monkeypatch.setenv("KIWOOM_APP_KEY", "\tapp ")

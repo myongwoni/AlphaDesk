@@ -81,3 +81,23 @@ def test_revision_0005_downgrades_and_upgrades(config: Config, engine: Engine) -
         "series_id",
         "date",
     ]
+
+
+def test_revision_0006_downgrades_and_upgrades(config: Config, engine: Engine) -> None:
+    alembic_config = AlembicConfig("alembic.ini")
+    alembic_config.attributes["config"] = config
+
+    def tables() -> set[str]:
+        return set(inspect(engine).get_table_names())
+
+    assert "alert_log" in tables()
+    command.downgrade(alembic_config, "0005")
+    assert "alert_log" not in tables()
+    assert {"macro_series", "macro_value", "event"} <= tables()
+    command.upgrade(alembic_config, "head")
+    inspector = inspect(engine)
+    columns = [column["name"] for column in inspector.get_columns("alert_log")]
+    assert columns == ["id", "kind", "dedup_key", "channel", "title", "sent_at"]
+    assert inspector.get_pk_constraint("alert_log")["constrained_columns"] == ["id"]
+    uniques = [item["column_names"] for item in inspector.get_unique_constraints("alert_log")]
+    assert uniques == [["kind", "dedup_key", "channel"]]

@@ -6,7 +6,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from alpha_desk import routing, settings
-from alpha_desk.collectors import JobContext, JobResult, flows
+from alpha_desk.collectors import FormatChange, JobContext, JobResult, flows
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
 from alpha_desk.domain import (
@@ -214,6 +214,7 @@ def test_collect_one_symbol_failure_keeps_the_rest_going(
         adapters=("kiwoom",),
         error_kind=ErrorKind.FORMAT_CHANGED,
         raw_response='{"stk_invsr_orgn": [{}]}',
+        format_changes=(FormatChange("kiwoom", "외국인 항목 없음"),),
     )
     assert (len(_stored(session, first)), len(_stored(session, last))) == (10, 8)
     assert _stored(session, broken) == []
@@ -268,6 +269,7 @@ def test_collect_switch_on_format_changed_keeps_the_trace(
         adapters=("kiwoom", "other"),
         error_kind=ErrorKind.FORMAT_CHANGED,
         raw_response="원본",
+        format_changes=(FormatChange("kiwoom", "외국인 항목 없음"),),
     )
     assert len(_stored(session, symbol_id)) == 10
 

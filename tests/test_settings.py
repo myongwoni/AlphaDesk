@@ -84,6 +84,15 @@ def test_m4_defaults(session: Session) -> None:
     assert not [key for key in settings.DEFAULTS if key.startswith("schedule.")]
 
 
+def test_m5_defaults(session: Session) -> None:
+    assert settings.get(session, "alert.move_pct") == 5
+    assert settings.get(session, "alert.disclosure_max_age_hours") == 72
+    assert settings.get(session, "alert.table_emoji") is True
+    settings.put(session, "alert.table_emoji", False)
+    session.commit()
+    assert settings.get(session, "alert.table_emoji") is False
+
+
 def test_m4_event_releases_default(session: Session) -> None:
     releases = settings.get(session, "event.releases")
     fields = ["key", "title", "adapter", "source_code", "importance", "related", "note"]
