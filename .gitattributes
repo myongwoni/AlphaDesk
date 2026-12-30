@@ -1,0 +1,93 @@
+# =============================================================================
+# Git Attributes Standard Template
+#
+# Windows + WSL 혼용 환경에서 줄바꿈(LF/CRLF)과 바이너리 파일 처리를
+# 일관되게 유지하기 위한 프로젝트용 표준 템플릿입니다.
+# 필요한 프로젝트 루트에 .gitattributes로 복사해 사용합니다.
+# =============================================================================
+
+# 기본 정책: 텍스트 파일 자동 감지 및 LF 줄바꿈 통일
+* text=auto eol=lf
+
+# --- 소스 코드·문서·설정 (LF 고정) ---
+*.py text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.vue text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.scss text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.cpp text eol=lf
+*.hpp text eol=lf
+*.json text eol=lf
+*.jsonc text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+CMakeLists.txt text eol=lf
+Makefile text eol=lf
+Dockerfile text eol=lf
+.editorconfig text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# --- Unix 셸 및 Git 훅 스크립트 (LF 필수) ---
+*.sh text eol=lf
+*.bash text eol=lf
+*.zsh text eol=lf
+pre-commit text eol=lf
+prepare-commit-msg text eol=lf
+commit-msg text eol=lf
+pre-push text eol=lf
+
+# --- Windows 전용 배치 파일 (CRLF 예외) ---
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# --- Lock 파일 (GitHub PR diff 자동 접기) ---
+package-lock.json linguist-generated=true
+pnpm-lock.yaml linguist-generated=true
+yarn.lock linguist-generated=true
+uv.lock linguist-generated=true
+poetry.lock linguist-generated=true
+
+# --- 바이너리 파일 (줄바꿈 변환·텍스트 diff 제외) ---
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.bmp binary
+*.psd binary
+*.pdf binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.eot binary
+*.zip binary
+*.tar binary
+*.gz binary
+*.7z binary
+*.rar binary
+*.mp3 binary
+*.mp4 binary
+*.wav binary
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.o binary
+*.a binary
+*.lib binary
+*.pyc binary
+*.wasm binary
+*.sqlite binary
+*.db binary

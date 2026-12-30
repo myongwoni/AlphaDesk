@@ -1,0 +1,26 @@
+#!/bin/sh
+# Git pre-push hook:
+# 보호 브랜치(main, master, develop) 직접 푸시 차단
+
+set -u
+
+RED='\033[0;31m'
+RESET='\033[0m'
+
+if [ "${ALLOW_PROTECTED_BRANCH:-0}" = "1" ]; then
+    exit 0
+fi
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -z "${remote_ref:-}" ] && continue
+    target="${remote_ref#refs/heads/}"
+    case "$target" in
+        main|master|develop)
+            printf "%b[pre-push 거절]%b 보호 브랜치(%s)로 직접 푸시할 수 없습니다.\n" "$RED" "$RESET" "$target" >&2
+            printf "  → 작업 브랜치를 푸시한 뒤 PR을 통해 병합하세요. (예외: ALLOW_PROTECTED_BRANCH=1 git push ...)\n" >&2
+            exit 1
+            ;;
+    esac
+done
+
+exit 0
