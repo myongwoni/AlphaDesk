@@ -14,9 +14,12 @@ from alpha_desk.adapters.bls import BlsAdapter
 from alpha_desk.adapters.dart import DartAdapter
 from alpha_desk.adapters.ecos import EcosAdapter
 from alpha_desk.adapters.edgar import EdgarAdapter
+from alpha_desk.adapters.finnhub import FinnhubAdapter
 from alpha_desk.adapters.fred import FredAdapter
+from alpha_desk.adapters.gemini import GeminiAdapter
 from alpha_desk.adapters.goldapi import GoldApiAdapter
 from alpha_desk.adapters.kiwoom import KiwoomAdapter
+from alpha_desk.adapters.naver import NaverAdapter
 from alpha_desk.adapters.yahoo import YahooAdapter
 from alpha_desk.config import Config
 from alpha_desk.domain import (
@@ -418,7 +421,7 @@ def _run_count(app: FastAPI) -> int:
 
 def test_collect_page_without_runs_shows_guide(client: TestClient) -> None:
     page = client.get("/admin/collect").text
-    assert "수집 이력 정리" in page and "매일 04:00" in page and "지금 실행" in page
+    assert "이력·뉴스 정리" in page and "매일 04:00" in page and "지금 실행" in page
     assert "수집 이력이 없습니다" in page
 
 
@@ -677,6 +680,37 @@ def test_macro_and_event_adapters_are_listed_with_check_and_values_are_hidden(
     with TestClient(create_app(config, run_scheduler=False)) as client:
         page = client.get("/admin/collect").text
     assert page.count("미설정") >= 4 and page.count("설정됨") == 1
+
+
+def test_news_jobs_and_adapters_are_listed_and_values_are_hidden(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    values = {
+        "naver_client_id": "naver-id-value",
+        "naver_client_secret": "naver-secret-value",
+        "finnhub_api_key": "finnhub-key-value",
+        "gemini_api_key": "gemini-key-value",
+    }
+    monkeypatch.setattr(routing, "ADAPTER_FACTORIES", [NaverAdapter, FinnhubAdapter, GeminiAdapter])
+    with TestClient(create_app(config.model_copy(update=values), run_scheduler=False)) as client:
+        page = client.get("/admin/collect").text
+    for name, label, schedule in (
+        ("news", "뉴스", "매일 07:00, 12:00, 18:00"),
+        ("briefing_kr", "국장 뉴스 요약", "mon-fri 19:00"),
+        ("briefing_us", "미장 뉴스 요약", "tue-sat 08:00"),
+    ):
+        assert f'<tr data-job="{name}">' in page and f"<td>{label}</td>" in page
+        assert f"<td>{schedule}</td>" in page
+        assert f'action="/admin/collect/{name}/run"' in page
+    assert page.count("설정됨") == 3
+    for name in ("naver", "finnhub", "gemini"):
+        assert f"/admin/collect/adapters/{name}/check" in page
+    for value in values.values():
+        assert value not in page
+    # 키가 없으면 셋 다 미설정이다
+    with TestClient(create_app(config, run_scheduler=False)) as client:
+        page = client.get("/admin/collect").text
+    assert page.count("미설정") >= 3 and "설정됨" not in page
 
 
 def test_check_adapter_success(client: TestClient, fakes: dict[str, FakeAdapter]) -> None:

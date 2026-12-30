@@ -11,9 +11,10 @@ from sqlalchemy.orm import Session
 
 from alpha_desk import queries, routing, settings
 from alpha_desk.alerts import big_moves
-from alpha_desk.domain import EventCategory, Importance, Market, Region, SymbolKind
+from alpha_desk.domain import EventCategory, Importance, Market, Region, Sentiment, SymbolKind
+from alpha_desk.models import Event
 from alpha_desk.scheduler import KST
-from alpha_desk.web import current_time, get_session, price_precision, render
+from alpha_desk.web import current_time, format_date, get_session, price_precision, render
 
 router = APIRouter()
 
@@ -31,6 +32,27 @@ CATEGORY_LABELS = {
 SOURCE_LABELS = {"rule": "규칙", "manual": "직접"}
 # 관심종목 표의 "신규 공시"로 세는 한국 날짜의 수(오늘과 어제)
 NEW_DISCLOSURE_DAYS = 2
+# 대시보드에서 종목 이름 옆에 실적 발표를 알리는 기간(오늘부터 이 일수 뒤까지)
+EARNINGS_SOON_DAYS = 7
+# AI 요약의 분위기를 적는 글자와 색(상승·하락·보합). 표에 없는 값은 적지 않는다
+SENTIMENT_LABELS = {
+    Sentiment.POSITIVE: ("호재", "up"),
+    Sentiment.NEGATIVE: ("악재", "down"),
+    Sentiment.NEUTRAL: ("중립", "flat"),
+}
+
+
+def _days_after(days: int) -> str:
+    """실적 발표까지 남은 일수. 오늘은 `오늘`, 그 밖은 `3일 뒤`처럼 쓴다."""
+    return "오늘" if days == 0 else f"{days}일 뒤"
+
+
+def _next_earnings_text(event: Event | None, today: dt.date) -> str | None:
+    """종목 상세의 실적 구역 제목 옆에 적는 글. `27/01/27 (27일 뒤) · 장 마감 뒤`."""
+    if event is None:
+        return None
+    text = f"{format_date(event.date)} ({_days_after((event.date - today).days)})"
+    return f"{text} · {event.note}" if event.note else text
 
 
 def parse_market(value: str) -> Market:
@@ -50,16 +72,18 @@ def dashboard(
     selected = parse_market(market)
     indices = queries.quotes(session, queries.indices(session, selected))
     quotes = queries.quotes(session, queries.watchlist(session, selected))
-    # 신규 공시는 한국 날짜로 어제 0시부터 오늘 끝까지 접수된 것이다
+    today = now.astimezone(KST).date()
+    # 신규 공시와 뉴스는 한국 날짜로 어제 0시부터 오늘 끝까지 접수·게시된 것이다
     start = dt.datetime.combine(
-        now.astimezone(KST).date() - dt.timedelta(days=NEW_DISCLOSURE_DAYS - 1), dt.time.min, KST
+        today - dt.timedelta(days=NEW_DISCLOSURE_DAYS - 1), dt.time.min, KST
     )
-    new_disclosures = queries.disclosure_counts(
-        session,
-        [quote.symbol.id for quote in quotes],
-        start,
-        start + dt.timedelta(days=NEW_DISCLOSURE_DAYS),
-    )
+    end = start + dt.timedelta(days=NEW_DISCLOSURE_DAYS)
+    # 공시와 뉴스는 주식만 수집한다. 그 밖의 종목은 세지 않고 화면에 `-`로 적는다
+    stock_ids = [quote.symbol.id for quote in quotes if quote.symbol.kind == SymbolKind.STOCK]
+    new_disclosures = queries.disclosure_counts(session, stock_ids, start, end)
+    news = queries.news_counts(session, stock_ids, start, end)
+    # 실적 발표일은 미국 종목만 받는다. 남은 일수는 한국 날짜로 센다
+    earnings = queries.next_earnings(session, stock_ids, today) if selected == Market.US else {}
     # 기본 정렬은 등락률 내림차순이고 등락률이 없는 종목은 뒤에 둔다
     quotes.sort(key=lambda quote: (quote.change_pct is None, -(quote.change_pct or 0)))
     # 기준일은 지수의 가장 최근 날짜이고, 지수 일봉이 없으면 관심종목에서 찾는다
@@ -76,14 +100,19 @@ def dashboard(
         # 급등락 알림 기준을 넘어 줄을 강조할 종목. 알림과 같은 판정이라
         # 최신 일봉이 그 시장의 기준일보다 앞선 종목은 강조하지 않는다
         "big_moves": {quote.symbol.id for quote in big_moves(quotes, indices, move_pct)[1]},
-        # 공시를 수집하는 종목(주식)만 싣는다. 없는 종목은 화면에 `-`로 적는다
+        # 공시와 뉴스를 수집하는 종목(주식)만 싣는다. 없는 종목은 화면에 `-`로 적는다
         "new_disclosures": {
-            quote.symbol.id: new_disclosures.get(quote.symbol.id, 0)
-            for quote in quotes
-            if quote.symbol.kind == SymbolKind.STOCK
+            symbol_id: new_disclosures.get(symbol_id, 0) for symbol_id in stock_ids
+        },
+        "news_counts": {symbol_id: news.get(symbol_id, 0) for symbol_id in stock_ids},
+        # 7일 이내에 실적 발표가 있는 종목의 이름 옆에 적는 글(`실적 3일 뒤`, `실적 오늘`)
+        "earnings_soon": {
+            symbol_id: f"실적 {_days_after((event.date - today).days)}"
+            for symbol_id, event in earnings.items()
+            if (event.date - today).days <= EARNINGS_SOON_DAYS
         },
         "disclosures": queries.market_disclosures(session, selected),
-        "macro_stats": _briefing_macro(session, selected, now.astimezone(KST).date()),
+        "macro_stats": _briefing_macro(session, selected, today),
         "as_of": max(index_dates or watch_dates, default=None),
         # 키가 없어서 일봉을 한 번도 받지 못한 상태. 이유와 할 일을 화면에 적는다
         "kiwoom_missing": not (index_dates or watch_dates)
@@ -163,7 +192,15 @@ def symbol_detail(
     show_company = symbol.is_watch and symbol.kind == SymbolKind.STOCK
     quote = queries.quotes(session, [symbol])[0]
     # 투자 지표의 기준일은 최신 일봉의 날짜이고, 일봉이 없으면 오늘(한국 날짜)이다
-    as_of = quote.date or now.astimezone(KST).date()
+    today = now.astimezone(KST).date()
+    as_of = quote.date or today
+    summary = queries.latest_summary(session, symbol.id) if show_company else None
+    # 실적 발표일은 미국 관심종목만 받는다. 남은 일수는 한국 날짜로 센다
+    next_earnings = (
+        queries.next_earnings(session, [symbol.id], today).get(symbol.id)
+        if show_company and symbol.market == Market.US
+        else None
+    )
     context = {
         "active": "dashboard",
         "symbol": symbol,
@@ -174,7 +211,12 @@ def symbol_detail(
         else queries.Valuation(),
         "show_company": show_company,
         "earnings": queries.earnings(session, symbol.id) if show_company else None,
+        "next_earnings": _next_earnings_text(next_earnings, today),
         "disclosures": queries.recent_disclosures(session, symbol.id) if show_company else None,
+        "news": queries.recent_news(session, symbol.id) if show_company else None,
+        "summary": summary,
+        # (글자, 색). 요약이 없거나 모르는 분위기면 `None`이다
+        "sentiment": SENTIMENT_LABELS.get(summary.sentiment) if summary else None,
         # 서식은 미국 공시에만 있다
         "show_form": symbol.market == Market.US,
         "price_precision": price_precision(symbol),

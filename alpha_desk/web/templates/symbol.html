@@ -69,8 +69,10 @@
 
   {% if show_company %}
   <section class="card col-6" id="earnings">
+    {# 다음 실적 발표일은 미국 관심종목만 있다. 없으면 적지 않는다 #}
+    {% set upcoming %}{% if next_earnings %} <span class="badge new">다음 실적 발표 {{ next_earnings }}</span>{% endif %}{% endset %}
     {% if earnings.rows %}
-    <h2>실적 <span class="right">{{ "연간" if earnings.annual else "분기" }} · {{ earnings.currency|amount_unit }}</span></h2>
+    <h2>실적{{ upcoming }} <span class="right">{{ "연간" if earnings.annual else "분기" }} · {{ earnings.currency|amount_unit }}</span></h2>
     <div class="table-wrap">
       <table class="data">
         <thead><tr><th>{{ "연도" if earnings.annual else "분기" }}</th><th class="num">매출</th><th class="num">영업이익</th><th class="num">순이익</th></tr></thead>
@@ -87,7 +89,7 @@
       </table>
     </div>
     {% else %}
-    <h2>실적</h2>
+    <h2>실적{{ upcoming }}</h2>
     <p class="note">아직 수집된 자료가 없습니다</p>
     {% endif %}
   </section>
@@ -103,6 +105,27 @@
     </ul>
     {% else %}
     <h2>공시</h2>
+    <p class="note">아직 수집된 자료가 없습니다</p>
+    {% endif %}
+  </section>
+
+  <section class="card col-12" id="news">
+    <h2>뉴스{% if news %} <span class="right">최근 {{ news|length }}건</span>{% endif %}</h2>
+    {% if summary %}
+    <div class="ai">
+      <div class="ai-head"><span class="ai-tag">AI 요약</span> · {{ summary.date|date }} · {{ summary.model }}{% if sentiment %} · <b class="{{ sentiment[1] }}">{{ sentiment[0] }}</b>{% endif %}</div>
+      <p>{{ summary.summary }}</p>
+      <p class="note">AI가 쓴 문장입니다. 사실은 기사에서 확인하세요</p>
+    </div>
+    {% endif %}
+    {% if news %}
+    <ul class="list">
+      {# 제목, 언론사, 주소는 외부에서 받은 값이다. 자동 이스케이프에 맡기고 http(s) 주소만 링크로 만든다. #}
+      {% for item in news %}
+      <li><time>{{ item.published_at|kst_date }}</time>{% if item.url is http_url %}<a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>{% else %}<span>{{ item.title }}</span>{% endif %}<span class="meta">{{ item.publisher or "-" }}</span></li>
+      {% endfor %}
+    </ul>
+    {% elif not summary %}
     <p class="note">아직 수집된 자료가 없습니다</p>
     {% endif %}
   </section>

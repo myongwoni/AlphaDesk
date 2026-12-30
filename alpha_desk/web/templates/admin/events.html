@@ -56,7 +56,7 @@
       </div>
       {{ related_checks(edit.related) }}
     </form>
-    <p class="note">{{ regions.get(target.region, target.region) }} · {{ categories.get(target.category, target.category) }}. 자동으로 받은 이벤트는 날짜를 고칠 수 없습니다. 날짜가 달라졌으면 끄고 직접 등록합니다.</p>
+    <p class="note">{{ regions.get(target.region, target.region) }} · {{ categories.get(target.category, target.category) }}. 자동으로 받은 이벤트는 날짜를 고칠 수 없습니다. {% if target.source == earnings %}실적 발표일이 달라지면 수집이 날짜를 고칩니다.{% else %}날짜가 달라졌으면 끄고 직접 등록합니다.{% endif %}</p>
     {{ error_boxes(edit_errors) }}
   </section>
   {% endif %}
