@@ -1,7 +1,8 @@
 """조회 화면과 상태 확인."""
 
 import datetime as dt
-from typing import Annotated
+import re
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -9,12 +10,28 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from alpha_desk import queries, routing, settings
+from alpha_desk import leading, queries, routing, settings
 from alpha_desk.alerts import big_moves
-from alpha_desk.domain import EventCategory, Importance, Market, Region, Sentiment, SymbolKind
-from alpha_desk.models import Event
+from alpha_desk.collectors import MARKET_ZONES
+from alpha_desk.domain import (
+    EventCategory,
+    Importance,
+    Market,
+    Region,
+    SectorGroupKind,
+    Sentiment,
+    SymbolKind,
+)
+from alpha_desk.models import Event, MarketBriefing
 from alpha_desk.scheduler import KST
-from alpha_desk.web import current_time, format_date, get_session, price_precision, render
+from alpha_desk.web import (
+    GroupId,
+    current_time,
+    format_date,
+    get_session,
+    price_precision,
+    render,
+)
 
 router = APIRouter()
 
@@ -40,6 +57,14 @@ SENTIMENT_LABELS = {
     Sentiment.NEGATIVE: ("악재", "down"),
     Sentiment.NEUTRAL: ("중립", "flat"),
 }
+# 섹터 그룹 종류의 화면 이름. 종류 고르기의 순서이기도 하다. 관리 화면도 함께 쓴다
+SECTOR_KIND_LABELS = {
+    SectorGroupKind.THEME: "테마",
+    SectorGroupKind.ETF: "대표 ETF",
+    SectorGroupKind.CUSTOM: "사용자 정의",
+}
+SECTOR_QUERY_MAX_LENGTH = 50  # 섹터 이름 검색어의 길이. 넘는 부분은 잘라 쓴다
+DATE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def _days_after(days: int) -> str:
@@ -60,6 +85,28 @@ def parse_market(value: str) -> Market:
         return Market(value)
     except ValueError:
         raise HTTPException(400, f"알 수 없는 시장입니다: {value}") from None
+
+
+def parse_sector_kind(value: str) -> str:
+    """섹터 그룹을 거르는 종류. 빈 값은 전체이고 모르는 종류는 400이다."""
+    if value and value not in SECTOR_KIND_LABELS:
+        raise HTTPException(400, f"알 수 없는 종류입니다: {value}")
+    return value
+
+
+def parse_sector_query(value: str) -> str:
+    """섹터 이름 검색어. 앞뒤 공백을 떼고 `SECTOR_QUERY_MAX_LENGTH`자까지만 쓴다."""
+    return value.strip()[:SECTOR_QUERY_MAX_LENGTH]
+
+
+def parse_date(text: str) -> dt.date | None:
+    """`2027-01-27` 꼴의 날짜. 꼴이 다르거나(`20270127`, `2027-W04-3`) 없는 날짜면 `None`이다."""
+    if not DATE_PATTERN.fullmatch(text):
+        return None
+    try:
+        return dt.date.fromisoformat(text)
+    except ValueError:
+        return None
 
 
 @router.get("/")
@@ -91,11 +138,21 @@ def dashboard(
     watch_dates = [quote.date for quote in quotes if quote.date]
     kiwoom = routing.get("kiwoom")
     move_pct = settings.get(session, "alert.move_pct")
+    # 주도 섹터는 기준 지수의 마지막 일봉 날짜에 저장된 판정이다. 날짜는 위에서 읽은 지수 시세에서
+    # 얻고, 기준 지수가 꺼져 있거나 시세가 없을 때만 따로 조회한다
+    benchmark = settings.get(session, "leading.benchmark").get(selected)
+    leading_day = next(
+        (quote.date for quote in indices if quote.symbol.code == benchmark), None
+    ) or queries.benchmark_day(session, selected)
     context = {
         "active": "dashboard",
         "market": selected,
         "markets": MARKET_LABELS,
         "indices": indices,
+        "leaders": queries.leading_sectors(session, selected, leading_day)[0]
+        if leading_day
+        else [],
+        "leading_period": settings.get(session, "leading.periods")[0],
         "quotes": quotes,
         # 급등락 알림 기준을 넘어 줄을 강조할 종목. 알림과 같은 판정이라
         # 최신 일봉이 그 시장의 기준일보다 앞선 종목은 강조하지 않는다
@@ -112,25 +169,13 @@ def dashboard(
             if (event.date - today).days <= EARNINGS_SOON_DAYS
         },
         "disclosures": queries.market_disclosures(session, selected),
-        "macro_stats": _briefing_macro(session, selected, today),
+        "macro_stats": queries.briefing_macro(session, selected, today),
         "as_of": max(index_dates or watch_dates, default=None),
         # 키가 없어서 일봉을 한 번도 받지 못한 상태. 이유와 할 일을 화면에 적는다
         "kiwoom_missing": not (index_dates or watch_dates)
         and (kiwoom is None or not kiwoom.available()),
     }
     return render(request, session, "dashboard.html", context)
-
-
-def _briefing_macro(session: Session, market: Market, today: dt.date) -> list[queries.MacroStat]:
-    """그 시장의 브리핑에 싣는 거시지표의 최신 값과 변화. 설정 `briefing.macro`의 순서다.
-
-    설정에 적혔지만 없거나 꺼진 지표는 뺀다. 최신 두 값만 쓰므로 최근 값만 읽는다.
-    """
-    codes = settings.get(session, "briefing.macro").get(market, [])
-    by_code = {series.code: series for series in queries.macro_series(session)}
-    chosen = [by_code[code] for code in codes if code in by_code]
-    start = today - dt.timedelta(days=queries.MACRO_STAT_DAYS)
-    return queries.macro_stats(chosen, queries.macro_points(session, chosen, start))
 
 
 @router.get("/macro")
@@ -185,8 +230,12 @@ def symbol_detail(
     symbol = queries.find_symbol(session, Market(market), code) if market in MARKET_LABELS else None
     if symbol is None:
         raise HTTPException(404, f"종목을 찾지 못했습니다: {market} {code}")
-    # 수급은 국내 주식만 받는다. 지수와 ETF에는 구역을 두지 않는다
-    show_flows = symbol.market == Market.KR and symbol.kind == SymbolKind.STOCK
+    # 수급은 국내 주식만 받는다. 지수와 ETF에는 구역을 두지 않는다. 일봉이 없어도 수급 행이
+    # 있으면 수급 차트를 그린다
+    kr_stock = symbol.market == Market.KR and symbol.kind == SymbolKind.STOCK
+    has_flows = kr_stock and bool(queries.recent_flows(session, symbol.id, 1))
+    # 관심종목이 아닌 종목(섹터 구성으로 자동 등록된 종목)은 수급을 받지 않는다. 빈 구역을 숨긴다
+    show_flows = kr_stock and (symbol.is_watch or has_flows)
     # 공시와 재무는 관심종목인 주식만 수집한다. 그 밖의 종목에는 구역을 두지 않고
     # 투자 지표도 계산하지 않는다(시세만 보여 준다)
     show_company = symbol.is_watch and symbol.kind == SymbolKind.STOCK
@@ -221,10 +270,203 @@ def symbol_detail(
         "show_form": symbol.market == Market.US,
         "price_precision": price_precision(symbol),
         "show_flows": show_flows,
-        # 일봉이 없어도 수급 행이 있으면 수급 차트를 그린다
-        "has_flows": show_flows and bool(queries.recent_flows(session, symbol.id, 1)),
+        "has_flows": has_flows,
     }
     return render(request, session, "symbol.html", context)
+
+
+@router.get("/sectors")
+def sectors(
+    request: Request,
+    session: Annotated[Session, Depends(get_session)],
+    market: str = Market.KR,
+    q: str = "",
+    kind: str = "",
+) -> HTMLResponse:
+    selected = parse_market(market)
+    kind = parse_sector_kind(kind)
+    ranking = leading.ranking(session, selected)
+    # 주도 섹터와 주도주는 기준일에 저장된 판정이고, 점수와 전체 순위는 지금 계산한 값이다
+    leaders, exited = (
+        queries.leading_sectors(session, selected, ranking.day) if ranking.day else ([], [])
+    )
+    name = parse_sector_query(q)
+    benchmark = settings.get(session, "leading.benchmark").get(selected)
+    context = {
+        "active": "sectors",
+        "market": selected,
+        "markets": MARKET_LABELS,
+        "kinds": SECTOR_KIND_LABELS,
+        "q": name,
+        "kind": kind,
+        "ranking": ranking,
+        "benchmark": next(
+            (item.name for item in queries.indices(session, selected) if item.code == benchmark),
+            benchmark,
+        ),
+        "skip_reason": ranking.skip_note.removeprefix(leading.SKIP_PREFIX),
+        # 수익률도 일간 값도 없으면 섹터 수집이 아직 한 번도 끝나지 않은 것이다
+        "has_values": any(
+            row.change_pct is not None or any(value is not None for value in row.returns)
+            for row in ranking.rows
+        ),
+        "leaders": leaders,
+        "exited": exited,
+        "stocks": queries.leading_stocks(session, selected, ranking.day) if leaders else {},
+        "scores": {row.group_id: row.score for row in ranking.rows},
+        "rows": [
+            row
+            for row in ranking.rows
+            if (not kind or row.kind == kind) and name.lower() in row.name.lower()
+        ],
+        "history": queries.leading_history(session, selected),
+    }
+    return render(request, session, "sectors.html", context)
+
+
+@router.get("/sectors/{group_id}")
+def sector_detail(
+    group_id: GroupId, request: Request, session: Annotated[Session, Depends(get_session)]
+) -> HTMLResponse:
+    found = queries.sector_group(session, group_id)
+    if found is None:
+        raise HTTPException(404, f"섹터 그룹을 찾지 못했습니다: {group_id}")
+    group = found.group
+    ranking = leading.ranking(session, Market(group.market))
+    # 꺼진 그룹은 전체 순위에 없다. 점수와 자격 없이 저장된 수익률만 보여 준다
+    row = next((item for item in ranking.rows if item.group_id == group_id), None)
+    points = queries.sector_returns(session, group_id)
+    if row is not None:
+        returns = row.returns
+        qualification = f"주도 {row.rank}위" if row.selected else row.reason or "-"
+    else:
+        last = points[-1][1] if points and points[-1][0] == ranking.day else {}
+        returns = tuple(last.get(period) for period in ranking.periods)
+        qualification = "꺼짐"
+    history = queries.sector_history(session, group_id)
+    members = queries.sector_members(session, group, ranking.day)
+    context = {
+        "active": "sectors",
+        "group": group,
+        "found": found,
+        "market_label": MARKET_LABELS[Market(group.market)],
+        "kind_label": SECTOR_KIND_LABELS.get(group.kind, group.kind),
+        "day": ranking.day,
+        "periods": ranking.periods,
+        "row": row,
+        "returns": returns,
+        "qualification": qualification,
+        # 기준일에 주도 섹터면 그날의 판정 행(순위, 상태, 연속 일수)이다. 기준일을 판정하지 못했으면
+        # 앞선 판정일의 배지를 기준일 옆에 적지 않는다
+        "leader": history[0]
+        if found.is_leading and history and history[0].date == ranking.day
+        else None,
+        # 차트는 수익률 이력이 이틀 치 이상일 때만 그린다
+        "has_chart": len(points) >= 2,
+        "members": members,
+        # 테마만 전 종목의 값을 적는다. 그 밖의 그룹은 주도주만 값이 있다
+        "all_values": group.kind == SectorGroupKind.THEME,
+        # 거래대금의 단위(열 제목)를 정할 통화. 한 그룹의 종목은 통화가 같다
+        "currency": members[0].symbol.currency if members else None,
+        "history": history,
+    }
+    return render(request, session, "sector.html", context)
+
+
+def _parse_day(value: str) -> dt.date:
+    parsed = parse_date(value)
+    if parsed is None:
+        raise HTTPException(400, f"날짜 형식이 올바르지 않습니다: {value}")
+    return parsed
+
+
+@router.get("/briefing")
+def briefing(
+    request: Request,
+    session: Annotated[Session, Depends(get_session)],
+    market: str = Market.KR,
+    date: str = "",
+) -> HTMLResponse:
+    selected = parse_market(market)
+    wanted = _parse_day(date) if date else None
+    days = queries.briefing_days(session, selected)
+    # 날짜를 주지 않으면 가장 최근에 저장된 날짜다
+    day = wanted or (days[-1] if days else None)
+    context = {
+        "active": "briefing",
+        "market": selected,
+        "markets": MARKET_LABELS,
+        "day": day,
+        "has_days": bool(days),
+        # 날짜 이동은 브리핑이 저장된 앞뒤 날짜다. 없는 날짜에서는 가장 가까운 앞뒤 날짜가 된다
+        "previous": max((item for item in days if day and item < day), default=None),
+        "following": min((item for item in days if day and item > day), default=None),
+        "briefing": None,
+    }
+    stored = queries.market_briefing(session, selected, day) if day in days else None
+    if day is None or stored is None:
+        # 저장된 브리핑이 하나도 없으면 안내만, 저장되지 않은 날짜를 물으면 404다
+        return render(request, session, "briefing.html", context, 404 if wanted else 200)
+    context.update(_briefing_sections(session, selected, day, stored))
+    return render(request, session, "briefing.html", context)
+
+
+def _briefing_sections(
+    session: Session, market: Market, day: dt.date, stored: MarketBriefing
+) -> dict[str, Any]:
+    """지난 브리핑의 구역별 재료. 메시지(`briefing.py`)와 같은 조회를 지금 저장된 값으로 쓴다."""
+    # 이벤트와 실적 발표의 기준일은 브리핑을 만든 날(한국 날짜)이다
+    base = stored.created_at.astimezone(KST).date()
+    event_days = settings.get(session, "event.briefing_days")
+    until = base + dt.timedelta(days=event_days)
+    watch = queries.watchlist(session, market)
+    stocks = {symbol.id: symbol for symbol in watch if symbol.kind == SymbolKind.STOCK}
+    leaders, exited = queries.leading_sectors(session, market, day)
+    # 실적 발표일은 미국 종목만 받는다
+    upcoming = queries.next_earnings(session, list(stocks), base) if market == Market.US else {}
+    # 신규 공시는 브리핑 날짜의 현지 0시부터 다음 날 현지 0시 전까지 접수된 것이다
+    zone = MARKET_ZONES[market]
+    start = dt.datetime.combine(day, dt.time.min, zone)
+    end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time.min, zone)
+    summaries = queries.news_summaries(session, list(stocks), day)
+    return {
+        "briefing": stored,
+        "periods": settings.get(session, "leading.periods"),
+        "indices": queries.quotes(session, queries.indices(session, market), day),
+        # 시장 수급은 국장만 받는다. (지수 코드, 수급 행)
+        "flows": list(queries.market_flows(session, market, day).items())
+        if market == Market.KR
+        else None,
+        "leaders": leaders,
+        "exited": exited,
+        "stocks": queries.leading_stocks(session, market, day) if leaders else {},
+        "strong": leading.strong_sectors(session, market, day),
+        "macro_stats": queries.briefing_macro(session, market, day),
+        "event_days": event_days,
+        "event_base": base,
+        "events": queries.key_events(session, base, until),
+        # 그 날짜의 일봉이 있는 관심종목만 싣는다. 등락률이 높은 순이고 등락률이 없으면 뒤다
+        "quotes": sorted(
+            (quote for quote in queries.quotes(session, watch, day) if quote.date == day),
+            key=lambda quote: (quote.change_pct is None, -(quote.change_pct or 0)),
+        ),
+        # (종목, 실적 이벤트). 이벤트와 같은 기간이고 날짜순이다
+        "earnings": sorted(
+            (
+                (stocks[symbol_id], event)
+                for symbol_id, event in upcoming.items()
+                if event.date <= until
+            ),
+            key=lambda item: (item[1].date, item[0].name),
+        ),
+        "disclosures": queries.disclosures_between(session, market, start, end),
+        # (종목, 요약, (분위기 글자, 색)). 관심종목의 순서다
+        "news": [
+            (symbol, summaries[symbol_id], SENTIMENT_LABELS.get(summaries[symbol_id].sentiment))
+            for symbol_id, symbol in stocks.items()
+            if symbol_id in summaries
+        ],
+    }
 
 
 @router.get("/health")

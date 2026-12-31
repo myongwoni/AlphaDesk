@@ -32,6 +32,7 @@ class DataKind(StrEnum):
     MACRO = "macro"
     EVENTS = "events"
     NEWS = "news"
+    SECTORS = "sectors"
 
 
 class RunStatus(StrEnum):
@@ -63,6 +64,14 @@ class SectorGroupKind(StrEnum):
     INDUSTRY = "industry"
     ETF = "etf"
     CUSTOM = "custom"
+
+
+class LeadingStatus(StrEnum):
+    """주도 섹터의 상태. `leading_sector_daily.status`에 남긴다."""
+
+    NEW = "new"
+    KEEP = "keep"
+    EXIT = "exit"
 
 
 class FiscalPeriod(StrEnum):
@@ -157,14 +166,11 @@ class InvestorFlow:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class SectorSnapshot:
+class SectorGroupRef:
+    """제공자의 섹터 그룹 목록 한 줄. `code`는 제공자의 그룹 코드다."""
+
     code: str
     name: str
-    date: dt.date
-    change_pct: float
-    return_pct: float
-    member_count: int | None = None
-    trade_value: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -174,6 +180,20 @@ class SectorMember:
     change_pct: float
     return_pct: float
     trade_value: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class SectorSnapshot:
+    """그룹 하나의 일간 등락률과 요청한 기간의 수익률.
+
+    날짜가 없다(제공자가 주지 않는다). 날짜, 구성 종목 수, 거래대금 합은 수집기가 정한다.
+    `members`는 구성 종목을 요청하지 않았으면 비어 있다.
+    """
+
+    code: str
+    change_pct: float
+    return_pct: float
+    members: tuple[SectorMember, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

@@ -1,0 +1,56 @@
+{
+ "note": "2026-12-31 실제 응답(OLED, 20일, 4쪽 가운데 3쪽)에서 20행 가운데 2행만 남겼다. 둘째 행은 보합이다",
+ "api_id": "ka06550",
+ "path": "/api/dostk/thme",
+ "request_body": {
+  "date_tp": "20",
+  "thema_grp_cd": "009",
+  "stex_tp": "1"
+ },
+ "request_next_key": "0090020000040",
+ "http_status": 200,
+ "response_headers": {
+  "cont-yn": "Y",
+  "next-key": "0090020000060"
+ },
+ "response_body": {
+  "flu_rt": "+2.04",
+  "dt_prft_rt": "+5.17",
+  "result_list": [
+   {
+    "stk_cd": "014680",
+    "stk_nm": "한솔케미칼",
+    "cur_prc": "+186900",
+    "flu_sig": "2",
+    "pred_pre": "+2000",
+    "flu_rt": "+1.08",
+    "acc_trde_qty": "22880",
+    "trde_prica": "4270",
+    "sel_bid": "+186900",
+    "sel_req": "34",
+    "buy_bid": "+186800",
+    "buy_req": "3",
+    "dt_prft_rt_n": "-7.25",
+    "mac": "20174"
+   },
+   {
+    "stk_cd": "083930",
+    "stk_nm": "아바코",
+    "cur_prc": "10700",
+    "flu_sig": "3",
+    "pred_pre": "0",
+    "flu_rt": "0.00",
+    "acc_trde_qty": "17255",
+    "trde_prica": "184",
+    "sel_bid": "+10740",
+    "sel_req": "1",
+    "buy_bid": "10700",
+    "buy_req": "70",
+    "dt_prft_rt_n": "+4.39",
+    "mac": "1497"
+   }
+  ],
+  "return_code": 0,
+  "return_msg": "정상적으로 처리되었습니다"
+ }
+}

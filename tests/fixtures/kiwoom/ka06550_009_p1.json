@@ -1,0 +1,56 @@
+{
+ "note": "2026-12-31 실제 응답(OLED, 20일, 4쪽 가운데 1쪽)에서 20행 가운데 2행만 남겼다",
+ "api_id": "ka06550",
+ "path": "/api/dostk/thme",
+ "request_body": {
+  "date_tp": "20",
+  "thema_grp_cd": "009",
+  "stex_tp": "1"
+ },
+ "request_next_key": null,
+ "http_status": 200,
+ "response_headers": {
+  "cont-yn": "Y",
+  "next-key": "0090020000020"
+ },
+ "response_body": {
+  "flu_rt": "+2.04",
+  "dt_prft_rt": "+5.17",
+  "result_list": [
+   {
+    "stk_cd": "371950",
+    "stk_nm": "풍원정밀",
+    "cur_prc": "+4895",
+    "flu_sig": "2",
+    "pred_pre": "+570",
+    "flu_rt": "+13.18",
+    "acc_trde_qty": "194248",
+    "trde_prica": "922",
+    "sel_bid": "+4895",
+    "sel_req": "4427",
+    "buy_bid": "+4890",
+    "buy_req": "1",
+    "dt_prft_rt_n": "+30.36",
+    "mac": "1381"
+   },
+   {
+    "stk_cd": "0015G0",
+    "stk_nm": "그린광학",
+    "cur_prc": "+15000",
+    "flu_sig": "2",
+    "pred_pre": "+480",
+    "flu_rt": "+3.31",
+    "acc_trde_qty": "162007",
+    "trde_prica": "2432",
+    "sel_bid": "+15000",
+    "sel_req": "514",
+    "buy_bid": "+14990",
+    "buy_req": "959",
+    "dt_prft_rt_n": "+51.82",
+    "mac": "1755"
+   }
+  ],
+  "return_code": 0,
+  "return_msg": "정상적으로 처리되었습니다"
+ }
+}

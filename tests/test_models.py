@@ -14,10 +14,17 @@ from alpha_desk.models import (
     Disclosure,
     Event,
     Financial,
+    LeadingSectorDaily,
+    LeadingStockDaily,
     MacroSeries,
     MacroValue,
+    MarketBriefing,
     News,
     NewsSummary,
+    SectorDaily,
+    SectorGroup,
+    SectorMember,
+    SectorReturn,
     Symbol,
     SymbolCode,
 )
@@ -248,6 +255,262 @@ def test_news_summary_duplicate_date_raises(session: Session) -> None:
 
 def test_news_summary_unknown_symbol_raises(session: Session) -> None:
     session.add(_summary(999, date(2026, 12, 30)))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def _group(name: str = "조선", kind: str = "theme", market: str = "KR") -> SectorGroup:
+    return SectorGroup(market=market, kind=kind, name=name)
+
+
+def _sector_rows(session: Session) -> tuple[SectorGroup, Symbol]:
+    group, symbol = _group(), _symbol()
+    session.add_all([group, symbol])
+    session.flush()
+    return group, symbol
+
+
+def test_sector_group_duplicate_name_raises_and_defaults(session: Session) -> None:
+    # 시장, 종류, 이름 가운데 하나라도 다르면 따로 둔다
+    session.add_all([_group(), _group("방위산업"), _group(kind="custom"), _group(market="US")])
+    session.commit()
+    session.expire_all()
+    group = session.scalars(select(SectorGroup).order_by(SectorGroup.id)).first()
+    assert (group.is_active, group.source_code, group.etf_symbol_id) == (True, None, None)
+    session.add(_group())
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_sector_group_unknown_etf_raises(session: Session) -> None:
+    session.add(SectorGroup(market="US", kind="etf", name="반도체", etf_symbol_id=999))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_sector_member_duplicate_raises_and_optional_values(session: Session) -> None:
+    group, symbol = _sector_rows(session)
+    other = _symbol("000660")
+    session.add(other)
+    session.flush()
+    trade_value = 3_500_000_000_000  # 수조 원
+    session.add_all(
+        [
+            SectorMember(group_id=group.id, symbol_id=symbol.id),
+            SectorMember(
+                group_id=group.id, symbol_id=other.id, return_pct=-12.5, trade_value=trade_value
+            ),
+        ]
+    )
+    session.commit()
+    session.expire_all()
+    plain = session.get(SectorMember, (group.id, symbol.id))
+    assert (plain.return_pct, plain.trade_value) == (None, None)
+    filled = session.get(SectorMember, (group.id, other.id))
+    assert (filled.return_pct, filled.trade_value) == (-12.5, trade_value)
+    session.expunge_all()
+    session.add(SectorMember(group_id=group.id, symbol_id=symbol.id))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_sector_member_unknown_group_or_symbol_raises(session: Session) -> None:
+    group, symbol = _sector_rows(session)
+    session.add(SectorMember(group_id=999, symbol_id=symbol.id))
+    with pytest.raises(IntegrityError):
+        session.flush()
+    session.rollback()
+    group = _group()
+    session.add(group)
+    session.flush()
+    session.add(SectorMember(group_id=group.id, symbol_id=999))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_sector_daily_duplicate_date_raises_and_optional_values(session: Session) -> None:
+    group, _ = _sector_rows(session)
+    day = date(2026, 12, 30)
+    trade_value = 12_345_678_000_000
+    session.add_all(
+        [
+            SectorDaily(group_id=group.id, date=date(2026, 12, 29), change_pct=1.2),
+            SectorDaily(
+                group_id=group.id,
+                date=day,
+                change_pct=-0.8,
+                trade_value=trade_value,
+                member_count=42,
+            ),
+        ]
+    )
+    session.commit()
+    session.expire_all()
+    plain = session.get(SectorDaily, (group.id, date(2026, 12, 29)))
+    assert (plain.trade_value, plain.member_count) == (None, None)
+    filled = session.get(SectorDaily, (group.id, day))
+    assert (filled.change_pct, filled.trade_value, filled.member_count) == (-0.8, trade_value, 42)
+    session.expunge_all()
+    session.add(SectorDaily(group_id=group.id, date=day, change_pct=0.0))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_sector_return_duplicate_days_raises(session: Session) -> None:
+    group, _ = _sector_rows(session)
+    day = date(2026, 12, 30)
+    # 같은 날짜라도 기간이 다르면 따로 저장한다
+    session.add_all(
+        [
+            SectorReturn(group_id=group.id, date=day, days=20, return_pct=15.5),
+            SectorReturn(group_id=group.id, date=day, days=60, return_pct=-3.0),
+        ]
+    )
+    session.flush()
+    session.expunge_all()
+    session.add(SectorReturn(group_id=group.id, date=day, days=20, return_pct=1.0))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_sector_values_unknown_group_raises(session: Session) -> None:
+    session.add(SectorDaily(group_id=999, date=date(2026, 12, 30), change_pct=1.0))
+    with pytest.raises(IntegrityError):
+        session.flush()
+    session.rollback()
+    session.add(SectorReturn(group_id=999, date=date(2026, 12, 30), days=20, return_pct=1.0))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_leading_sector_duplicate_raises_and_exit_has_no_rank(session: Session) -> None:
+    group, _ = _sector_rows(session)
+    day = date(2026, 12, 30)
+    session.add_all(
+        [
+            LeadingSectorDaily(
+                market="KR",
+                date=date(2026, 12, 29),
+                group_id=group.id,
+                rank=1,
+                score=97.5,
+                status="new",
+                streak_days=1,
+            ),
+            # 이탈한 날에는 순위 없이 남긴다. 그날 판정 대상이 아니면 점수도 없다
+            LeadingSectorDaily(
+                market="KR", date=day, group_id=group.id, status="exit", streak_days=1
+            ),
+        ]
+    )
+    session.commit()
+    session.expire_all()
+    left = session.get(LeadingSectorDaily, ("KR", day, group.id))
+    assert (left.rank, left.score, left.status, left.streak_days) == (None, None, "exit", 1)
+    session.expunge_all()
+    session.add(
+        LeadingSectorDaily(market="KR", date=day, group_id=group.id, status="keep", streak_days=2)
+    )
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_leading_stock_duplicate_raises_and_keeps_large_value(session: Session) -> None:
+    group, symbol = _sector_rows(session)
+    day = date(2026, 12, 30)
+    trade_value = 2_150_000_000_000
+
+    def row(rank: int) -> LeadingStockDaily:
+        return LeadingStockDaily(
+            market="KR",
+            date=day,
+            group_id=group.id,
+            symbol_id=symbol.id,
+            rank=rank,
+            return_pct=33.3,
+            trade_value=trade_value,
+        )
+
+    session.add(row(1))
+    session.commit()
+    session.expire_all()
+    saved = session.get(LeadingStockDaily, ("KR", day, group.id, symbol.id))
+    assert (saved.rank, saved.return_pct, saved.trade_value) == (1, 33.3, trade_value)
+    session.expunge_all()
+    session.add(row(2))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_leading_rows_unknown_group_or_symbol_raise(session: Session) -> None:
+    group, _ = _sector_rows(session)
+    day = date(2026, 12, 30)
+    session.add(
+        LeadingSectorDaily(market="KR", date=day, group_id=999, status="new", streak_days=1)
+    )
+    with pytest.raises(IntegrityError):
+        session.flush()
+    session.rollback()
+    group = _group()
+    session.add(group)
+    session.flush()
+    session.add(
+        LeadingStockDaily(
+            market="KR",
+            date=day,
+            group_id=group.id,
+            symbol_id=999,
+            rank=1,
+            return_pct=1.0,
+            trade_value=1,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def _briefing(market: str, day: date, **values: object) -> MarketBriefing:
+    kst = timezone(timedelta(hours=9))
+    return MarketBriefing(
+        market=market,
+        date=day,
+        body="KOSPI 2,650.12 +0.52%",
+        created_at=datetime(2026, 12, 30, 19, 0, tzinfo=kst),
+        **values,
+    )
+
+
+def test_market_briefing_duplicate_date_raises(session: Session) -> None:
+    # 시장이나 날짜가 다르면 따로 남긴다
+    day = date(2026, 12, 30)
+    session.add_all(
+        [_briefing("KR", day), _briefing("US", day), _briefing("KR", date(2026, 12, 29))]
+    )
+    session.flush()
+    session.expunge_all()
+    session.add(_briefing("KR", day))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_market_briefing_keeps_utc_time_and_optional_ai_text(session: Session) -> None:
+    day = date(2026, 12, 30)
+    session.add_all([_briefing("KR", day), _briefing("US", day, ai_text="지수가 올랐다.")])
+    session.commit()
+    session.expire_all()
+    kr = session.get_one(MarketBriefing, ("KR", day))
+    assert kr.ai_text is None
+    assert kr.created_at == datetime(2026, 12, 30, 10, 0, tzinfo=UTC)
+    assert kr.created_at.tzinfo is UTC
+    assert session.get_one(MarketBriefing, ("US", day)).ai_text == "지수가 올랐다."
+
+
+def test_market_briefing_requires_body(session: Session) -> None:
+    session.add(
+        MarketBriefing(
+            market="KR", date=date(2026, 12, 30), created_at=datetime(2026, 12, 30, tzinfo=UTC)
+        )
+    )
     with pytest.raises(IntegrityError):
         session.flush()
 

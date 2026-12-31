@@ -3,12 +3,7 @@
 {% block content %}
 <div class="page-head">
   <h1>관리</h1>
-  <nav class="subtabs" aria-label="관리 화면">
-    <a href="/admin/watchlist"{% if tab == "watchlist" %} class="active"{% endif %}>관심종목</a>
-    <a href="/admin/events"{% if tab == "events" %} class="active"{% endif %}>이벤트</a>
-    <a href="/admin/collect"{% if tab == "collect" %} class="active"{% endif %}>수집 상태</a>
-    <a href="/admin/alerts"{% if tab == "alerts" %} class="active"{% endif %}>알림</a>
-  </nav>
+  {% include "admin/_tabs.html" %}
   {% if notice %}<span class="asof">{{ notice }}</span>{% endif %}
 </div>
 
@@ -48,7 +43,7 @@
         <thead><tr><th>시장</th><th>종목</th><th>일봉 출처</th><th>적재</th><th>공시 식별자</th><th>뉴스 별칭</th><th>상태</th><th></th></tr></thead>
         <tbody>
           {% for symbol in symbols %}
-          {% set off = " class=\"flat\""|safe if not symbol.is_active else "" %}
+          {% set off = not symbol.is_active %}
           {% set load = load_states[symbol.id] %}
           {# 틀려서 저장하지 않은 값은 그 행에 그대로 남긴다 #}
           {% set entered = form if form.symbol_id == symbol.id|string else {} %}
@@ -56,8 +51,8 @@
           {% set alias_text = entered.aliases if "aliases" in entered else aliases.get(symbol.market ~ ":" ~ symbol.code, [])|join(", ") %}
           <tr>
             <td>{{ markets[symbol.market] }}</td>
-            <td{{ off }}>{{ symbol.name }}<span class="sub">{{ symbol.code }}{% if symbol.kind in kinds and symbol.kind != "stock" %} · {{ kinds[symbol.kind] }}{% endif %}</span></td>
-            <td{{ off if symbol.price_source else " class=\"flat\""|safe }}>{{ symbol.price_source or "-" }}</td>
+            <td{% if off %} class="flat"{% endif %}>{{ symbol.name }}<span class="sub">{{ symbol.code }}{% if symbol.kind in kinds and symbol.kind != "stock" %} · {{ kinds[symbol.kind] }}{% endif %}</span></td>
+            <td{% if off or not symbol.price_source %} class="flat"{% endif %}>{{ symbol.price_source or "-" }}</td>
             <td><span class="badge {{ load_badges[load.status][1] }}">{{ load_badges[load.status][0] }}</span>{% if load.last_date %}<span class="sub">~ {{ load.last_date|date }}</span>{% endif %}</td>
             <td>
               <form method="post" action="/admin/watchlist/{{ symbol.id }}/identifier">
@@ -75,7 +70,7 @@
             {% else %}
             <td class="flat">-</td>
             {% endif %}
-            <td{{ off }}>{{ "켜짐" if symbol.is_active else "꺼짐" }}</td>
+            <td{% if off %} class="flat"{% endif %}>{{ "켜짐" if symbol.is_active else "꺼짐" }}</td>
             <td class="num">
               <form method="post" action="/admin/watchlist/{{ symbol.id }}/toggle">
                 <button class="btn small" type="submit">{{ "끄기" if symbol.is_active else "켜기" }}</button>

@@ -9,15 +9,8 @@ from alpha_desk.domain import AdapterError, ErrorKind
 SPEC_FIELDS: dict[str, list[str]] = {
     "DailyBar": ["date", "open", "high", "low", "close", "volume", "trade_value"],
     "InvestorFlow": ["date", "foreign_net", "institution_net", "individual_net"],
-    "SectorSnapshot": [
-        "code",
-        "name",
-        "date",
-        "change_pct",
-        "return_pct",
-        "member_count",
-        "trade_value",
-    ],
+    "SectorGroupRef": ["code", "name"],
+    "SectorSnapshot": ["code", "change_pct", "return_pct", "members"],
     "SectorMember": ["code", "name", "change_pct", "return_pct", "trade_value"],
     "Disclosure": ["source_id", "title", "form_type", "filed_at", "url"],
     "FinancialItem": [
@@ -91,6 +84,22 @@ def test_m6_values_match_spec() -> None:
     # 연결 설정의 키(`route.news`)와 `news_summary.sentiment`에 쓰는 값이다(DB 명세 3.3절)
     assert domain.DataKind.NEWS == "news"
     assert [str(value) for value in domain.Sentiment] == ["positive", "negative", "neutral"]
+
+
+def test_m7_values_match_spec() -> None:
+    # 연결 설정의 키(`route.sectors`)와 `leading_sector_daily.status`에 쓰는 값이다(DB 명세 3.2절)
+    assert domain.DataKind.SECTORS == "sectors"
+    assert [str(value) for value in domain.LeadingStatus] == ["new", "keep", "exit"]
+
+
+def test_sector_snapshot_members_default_to_empty() -> None:
+    # 구성 종목을 요청하지 않은 조회는 `members`가 비어 있다. 날짜는 없다(수집기가 정한다)
+    snapshot = domain.SectorSnapshot(code="141", change_pct=-0.5, return_pct=12.3)
+    assert snapshot.members == ()
+    member = domain.SectorMember(code="0015G0", name="그린광학", change_pct=1.0, return_pct=-2.0)
+    assert member.trade_value is None
+    full = domain.SectorSnapshot(code="141", change_pct=-0.5, return_pct=12.3, members=(member,))
+    assert full.members == (member,)
 
 
 @pytest.mark.parametrize("name", SPEC_ERRORS)

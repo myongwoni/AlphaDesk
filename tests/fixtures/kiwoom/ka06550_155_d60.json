@@ -1,0 +1,55 @@
+{
+ "note": "2026-12-31 실제 응답(반도체 대표주, 60일, 1쪽)에서 3행 가운데 2행만 남겼다",
+ "api_id": "ka06550",
+ "path": "/api/dostk/thme",
+ "request_body": {
+  "date_tp": "60",
+  "thema_grp_cd": "155",
+  "stex_tp": "1"
+ },
+ "http_status": 200,
+ "response_headers": {
+  "cont-yn": "N",
+  "next-key": ""
+ },
+ "response_body": {
+  "flu_rt": "-1.92",
+  "dt_prft_rt": "-40.32",
+  "result_list": [
+   {
+    "stk_cd": "000990",
+    "stk_nm": "DB하이텍",
+    "cur_prc": "-74900",
+    "flu_sig": "5",
+    "pred_pre": "-600",
+    "flu_rt": "-0.79",
+    "acc_trde_qty": "113327",
+    "trde_prica": "8446",
+    "sel_bid": "-74900",
+    "sel_req": "12",
+    "buy_bid": "-74700",
+    "buy_req": "19",
+    "dt_prft_rt_n": "-47.03",
+    "mac": "32142"
+   },
+   {
+    "stk_cd": "000660",
+    "stk_nm": "SK하이닉스",
+    "cur_prc": "-1129000",
+    "flu_sig": "5",
+    "pred_pre": "-28000",
+    "flu_rt": "-2.42",
+    "acc_trde_qty": "1550248",
+    "trde_prica": "1733024",
+    "sel_bid": "-1129000",
+    "sel_req": "44",
+    "buy_bid": "-1128000",
+    "buy_req": "1301",
+    "dt_prft_rt_n": "-38.24",
+    "mac": "7979762"
+   }
+  ],
+  "return_code": 0,
+  "return_msg": "정상적으로 처리되었습니다"
+ }
+}

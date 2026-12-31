@@ -20,12 +20,7 @@
 {% block content %}
 <div class="page-head">
   <h1>관리</h1>
-  <nav class="subtabs" aria-label="관리 화면">
-    <a href="/admin/watchlist"{% if tab == "watchlist" %} class="active"{% endif %}>관심종목</a>
-    <a href="/admin/events"{% if tab == "events" %} class="active"{% endif %}>이벤트</a>
-    <a href="/admin/collect"{% if tab == "collect" %} class="active"{% endif %}>수집 상태</a>
-    <a href="/admin/alerts"{% if tab == "alerts" %} class="active"{% endif %}>알림</a>
-  </nav>
+  {% include "admin/_tabs.html" %}
   {% if notice %}<span class="asof">{{ notice }}</span>{% endif %}
 </div>
 

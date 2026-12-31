@@ -146,7 +146,7 @@ class News(Base):
 
 
 class NewsSummary(Base):
-    """AI가 쓴 종목별 뉴스 요약. `date`는 만든 시각의 그 시장 현지 날짜다.
+    """AI가 쓴 종목별 뉴스 요약. `date`는 함께 만든 브리핑의 날짜(`market_briefing.date`)다.
 
     `sentiment`는 `positive`·`negative`·`neutral`, `model`은 쓴 모델 이름이다.
     """
@@ -158,6 +158,111 @@ class NewsSummary(Base):
     summary: Mapped[str]
     sentiment: Mapped[str]
     model: Mapped[str]
+
+
+class SectorGroup(Base):
+    """섹터 그룹. `kind`는 `theme`·`industry`·`etf`·`custom`이다.
+
+    `source_code`는 제공자의 그룹 코드이고 테마는 이 값으로 잇는다. `etf_symbol_id`는 대표 ETF다.
+    """
+
+    __tablename__ = "sector_group"
+    __table_args__ = (UniqueConstraint("market", "kind", "name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    market: Mapped[str]
+    kind: Mapped[str]
+    name: Mapped[str]
+    source_code: Mapped[str | None]
+    etf_symbol_id: Mapped[int | None] = mapped_column(ForeignKey("symbol.id"))
+    is_active: Mapped[bool] = mapped_column(default=True)
+
+
+class SectorMember(Base):
+    """그룹의 현재 구성 종목. 변경 이력은 남기지 않는다.
+
+    `return_pct`(20일 수익률)와 `trade_value`(당일 거래대금, 원)는 테마에만 채우는 마지막
+    수집 값이다.
+    """
+
+    __tablename__ = "sector_member"
+
+    group_id: Mapped[int] = mapped_column(ForeignKey("sector_group.id"), primary_key=True)
+    symbol_id: Mapped[int] = mapped_column(ForeignKey("symbol.id"), primary_key=True)
+    return_pct: Mapped[float | None]
+    trade_value: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class SectorDaily(Base):
+    """그룹의 일간 값. 날짜는 수집기가 정한다(그 시장 지수의 마지막 일봉 날짜)."""
+
+    __tablename__ = "sector_daily"
+    __table_args__ = (Index("ix_sector_daily_date", "date"),)
+
+    group_id: Mapped[int] = mapped_column(ForeignKey("sector_group.id"), primary_key=True)
+    date: Mapped[dt.date] = mapped_column(primary_key=True)
+    change_pct: Mapped[float]
+    trade_value: Mapped[int | None] = mapped_column(BigInteger)
+    member_count: Mapped[int | None]
+
+
+class SectorReturn(Base):
+    """그룹의 기간 수익률(%). 기간(`days`, 거래일)을 값으로 저장한다."""
+
+    __tablename__ = "sector_return"
+    __table_args__ = (Index("ix_sector_return_date", "date"),)
+
+    group_id: Mapped[int] = mapped_column(ForeignKey("sector_group.id"), primary_key=True)
+    date: Mapped[dt.date] = mapped_column(primary_key=True)
+    days: Mapped[int] = mapped_column(primary_key=True)
+    return_pct: Mapped[float]
+
+
+class LeadingSectorDaily(Base):
+    """주도 섹터 판정 결과. 지우고 다시 계산할 수 있다. `status`는 `new`·`keep`·`exit`다.
+
+    이탈한 날에는 `rank` 없이 한 줄을 남긴다. `streak_days`는 판정한 날을 센다.
+    """
+
+    __tablename__ = "leading_sector_daily"
+
+    market: Mapped[str] = mapped_column(primary_key=True)
+    date: Mapped[dt.date] = mapped_column(primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("sector_group.id"), primary_key=True)
+    rank: Mapped[int | None]
+    score: Mapped[float | None]
+    status: Mapped[str]
+    streak_days: Mapped[int]
+
+
+class LeadingStockDaily(Base):
+    """주도주 판정 결과. `trade_value`는 국장은 원, 미장은 달러(종가 × 거래량)다."""
+
+    __tablename__ = "leading_stock_daily"
+
+    market: Mapped[str] = mapped_column(primary_key=True)
+    date: Mapped[dt.date] = mapped_column(primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("sector_group.id"), primary_key=True)
+    symbol_id: Mapped[int] = mapped_column(ForeignKey("symbol.id"), primary_key=True)
+    rank: Mapped[int]
+    return_pct: Mapped[float]
+    trade_value: Mapped[int] = mapped_column(BigInteger)
+
+
+class MarketBriefing(Base):
+    """시장 브리핑. `date`는 그 시장 기준 지수의 마지막 일봉 날짜다.
+
+    `body`는 AI 요약 구역을 뺀 시장 브리핑의 글자(서식 없음)다. `ai_text`와 `created_at`은 처음
+    만들 때와 AI 문장을 새로 받았을 때만 적는다(`created_at`이 다음 AI 요약의 뉴스 기준 시각이다).
+    """
+
+    __tablename__ = "market_briefing"
+
+    market: Mapped[str] = mapped_column(primary_key=True)
+    date: Mapped[dt.date] = mapped_column(primary_key=True)
+    body: Mapped[str]
+    ai_text: Mapped[str | None]
+    created_at: Mapped[dt.datetime] = mapped_column(UtcDateTime)
 
 
 class MacroSeries(Base):

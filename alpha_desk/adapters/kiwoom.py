@@ -22,6 +22,10 @@ from alpha_desk.domain import (
     InvestorFlow,
     Market,
     NotSupportedError,
+    SectorGroupKind,
+    SectorGroupRef,
+    SectorMember,
+    SectorSnapshot,
     SymbolKind,
 )
 
@@ -32,13 +36,19 @@ TOKEN_PATH = "/oauth2/token"
 KR_CHART_PATH = "/api/dostk/chart"
 KR_STOCK_INFO_PATH = "/api/dostk/stkinfo"
 US_CHART_PATH = "/api/us/chart"
+THEME_PATH = "/api/dostk/thme"  # 인포스탁 테마
+MARKET_FLOW_PATH = "/api/dostk/sect"  # 업종별 투자자 순매수. 첫 행이 시장 종합이다
 
 MIN_INTERVAL = 0.5  # 모든 API의 호출 간격(초)
 TOKEN_MARGIN = dt.timedelta(minutes=5)  # 만료 이만큼 전에 토큰을 다시 받는다
 KST = dt.timezone(dt.timedelta(hours=9))  # 토큰 만료 시각(`expires_dt`)의 시간대
 MILLION = 1_000_000  # 거래대금과 수급 금액은 백만원 단위로 온다
+HUNDRED_MILLION = 100_000_000  # 시장 수급 금액은 억원 단위로 온다
+FLOW_MARKETS = {"001": "0", "101": "1"}  # 지수 코드 → 시장 수급의 `mrkt_tp`(코스피, 코스닥)
 US_EXCHANGES = ("ND", "NY", "NA")  # 나스닥, 뉴욕, 아멕스
 CHECK_CODE = "005930"
+MAX_THEME_PAGES = 10  # 테마 연속 조회의 상한(1쪽 20행). 관측한 최대는 5쪽이다
+_STOCK_CODE = re.compile(r"[0-9A-Z]{6}")  # 영문이 섞인 종목 코드가 있다(`0015G0`)
 
 TOKEN_INVALID = 8005
 NO_DATA_CODES = (1901, 1902, 1903)  # 없는 종목 등. 오류가 아니라 빈 결과로 본다
@@ -81,16 +91,21 @@ def _date(row: dict[str, Any], field: str = "dt") -> dt.date:
         raise ValueError(f"{field} 값이 날짜가 아닙니다: {text!r}") from exc
 
 
-def _price(row: dict[str, Any], field: str) -> float:
-    """가격. API마다 `+`, `-`가 붙기도 해서 절댓값으로 읽는다."""
+def _number(row: dict[str, Any], field: str) -> float:
+    """부호가 있는 실수(등락률, 수익률). 보합은 부호 없이 온다."""
     text = _text(row, field)
     try:
-        value = abs(float(text))
+        value = float(text)
     except ValueError as exc:
         raise ValueError(f"{field} 값이 숫자가 아닙니다: {text!r}") from exc
     if not math.isfinite(value):
         raise ValueError(f"{field} 값이 숫자가 아닙니다: {text!r}")
     return value
+
+
+def _price(row: dict[str, Any], field: str) -> float:
+    """가격. API마다 `+`, `-`가 붙기도 해서 절댓값으로 읽는다."""
+    return abs(_number(row, field))
 
 
 def _integer(row: dict[str, Any], field: str) -> int:
@@ -163,13 +178,49 @@ def _flow(row: dict[str, Any]) -> InvestorFlow:
     )
 
 
+def _market_flow(row: dict[str, Any], index_code: str, day: dt.date) -> InvestorFlow:
+    """시장 종합 행(억원 → 원). 응답에 날짜가 없어 요청한 날짜를 쓴다."""
+    # 종합 행의 코드는 통합 조회면 `001_AL`, KRX만 조회하면 `001`이다
+    code = _text(row, "inds_cd")
+    if code.partition("_")[0] != index_code:
+        raise ValueError(f"첫 행이 {index_code}의 시장 종합이 아닙니다: inds_cd {code!r}")
+    return InvestorFlow(
+        date=day,
+        foreign_net=_integer(row, "frgnr_netprps") * HUNDRED_MILLION,
+        institution_net=_integer(row, "orgn_netprps") * HUNDRED_MILLION,
+        individual_net=_integer(row, "ind_netprps") * HUNDRED_MILLION,
+    )
+
+
+def _theme_group(row: dict[str, Any]) -> SectorGroupRef:
+    return SectorGroupRef(code=_text(row, "code"), name=_text(row, "name"))
+
+
+def _theme_values(payload: dict[str, Any]) -> tuple[float, float]:
+    """테마 응답의 최상위 값: 일간 등락률과 기간 수익률."""
+    return _number(payload, "flu_rt"), _number(payload, "dt_prft_rt")
+
+
+def _theme_member(row: dict[str, Any]) -> SectorMember:
+    code = _text(row, "stk_cd")
+    if not _STOCK_CODE.fullmatch(code):
+        raise ValueError(f"stk_cd 값이 종목 코드가 아닙니다: {code!r}")
+    return SectorMember(
+        code=code,
+        name=_text(row, "stk_nm"),
+        change_pct=_number(row, "flu_rt"),
+        return_pct=_number(row, "dt_prft_rt_n"),
+        trade_value=_trade_value(row),
+    )
+
+
 def _is_blank(row: object) -> bool:
     """없는 국내 종목은 값이 모두 빈 행 하나로 온다. 키가 없는 `{}`는 형식 변경으로 본다."""
     return isinstance(row, dict) and bool(row) and all(value == "" for value in row.values())
 
 
 class KiwoomAdapter:
-    """일봉(국내 전체, 미국 종목·ETF)과 수급. 섹터는 M7에서 더한다."""
+    """일봉(국내 전체, 미국 종목·ETF), 수급(종목, 시장 전체), 섹터(인포스탁 테마)."""
 
     name = "kiwoom"
 
@@ -203,7 +254,9 @@ class KiwoomAdapter:
         """토큰을 받고 `005930`의 최근 일봉을 한 번 부른다."""
         today = self._now().astimezone(KST).date()
         body = {"stk_cd": CHECK_CODE, "base_dt": f"{today:%Y%m%d}", "upd_stkpc_tp": "1"}
-        rows, _ = self._page("check", "ka10081", KR_CHART_PATH, body, "stk_dt_pole_chart_qry", None)
+        rows, *_ = self._page(
+            "check", "ka10081", KR_CHART_PATH, body, "stk_dt_pole_chart_qry", None
+        )
         bars = [self._parse("check", _kr_stock_bar, row) for row in rows if not _is_blank(row)]
         if not bars:
             raise FormatChangedError(self.name, "check", f"{CHECK_CODE}의 일봉이 비어 있습니다")
@@ -278,6 +331,92 @@ class KiwoomAdapter:
             end,
         )
 
+    def market_flow(self, index_code: str, day: dt.date) -> InvestorFlow:
+        """시장 전체(코스피·코스닥)의 하루 순매수 금액(원). 통합 거래소 기준이다.
+
+        휴장일을 물으면 전 거래일 값이 오므로, 부르는 쪽이 거래일만 넘긴다.
+        """
+        operation = "market_flow"
+        market_type = FLOW_MARKETS.get(index_code)
+        if market_type is None:
+            raise NotSupportedError(self.name, operation, f"지원하지 않는 지수: {index_code!r}")
+        # 금액(0: 종목 수급 `ka10059`와 값이 반대다), 통합(3)
+        body = {
+            "mrkt_tp": market_type,
+            "amt_qty_tp": "0",
+            "base_dt": f"{day:%Y%m%d}",
+            "stex_tp": "3",
+        }
+        rows, *_ = self._page(operation, "ka10051", MARKET_FLOW_PATH, body, "inds_netprps", None)
+        if not rows:
+            raise FormatChangedError(
+                self.name, operation, f"{index_code}의 시장 수급이 비어 있습니다"
+            )
+        return self._parse(operation, lambda row: _market_flow(row, index_code, day), rows[0])
+
+    def sector_groups(self, group_kind: SectorGroupKind) -> list[SectorGroupRef]:
+        """인포스탁 테마 목록. 다른 종류의 그룹은 주지 않는다."""
+        operation = "sector_groups"
+        if group_kind != SectorGroupKind.THEME:
+            raise NotSupportedError(self.name, operation, f"지원하지 않는 그룹 종류: {group_kind}")
+        found: dict[str, SectorGroupRef] = {}
+        next_key: str | None = None
+        for _ in range(MAX_THEME_PAGES):
+            rows, next_key, _ = self._page(operation, "ka10106", THEME_PATH, {}, "list", next_key)
+            for row in rows:
+                if not _is_blank(row):
+                    group = self._parse(operation, _theme_group, row)
+                    found.setdefault(group.code, group)
+            if next_key is None:
+                break
+        else:
+            logger.warning(
+                "%s %s: 테마 목록이 %d쪽을 넘어 멈춤", self.name, operation, MAX_THEME_PAGES
+            )
+        return list(found.values())
+
+    def sector_snapshot(
+        self, group_code: str, days: int, *, members: bool = True
+    ) -> SectorSnapshot | None:
+        """테마의 일간 등락률과 `days`일 수익률. 값이 모두 빈 테마는 `None`이다.
+
+        `members`가 거짓이면 첫 쪽만 부르고 구성 종목을 비운다(테마의 값은 모든 쪽에 같다).
+        """
+        operation = "sector_snapshot"
+        body = {"date_tp": str(days), "thema_grp_cd": group_code, "stex_tp": "1"}
+        rows, next_key, payload = self._page(
+            operation, "ka06550", THEME_PATH, body, "result_list", None
+        )
+        # 없는 테마(조회 결과 없음)이거나, 최상위 값과 행이 모두 빈 테마다
+        top_blank = payload.get("flu_rt") == "" and payload.get("dt_prft_rt") == ""
+        if not payload or (top_blank and all(_is_blank(row) for row in rows)):
+            return None
+        change_pct, return_pct = self._parse(operation, _theme_values, payload)
+        found: dict[str, SectorMember] = {}
+        pages = 1
+        while members:
+            for row in rows:
+                if not _is_blank(row):
+                    member = self._parse(operation, _theme_member, row)
+                    found.setdefault(member.code, member)  # 같은 코드는 먼저 온 것만 남긴다
+            if next_key is None:
+                break
+            if pages == MAX_THEME_PAGES:
+                logger.warning(
+                    "%s %s: 테마 %s가 %d쪽을 넘어 멈춤", self.name, operation, group_code, pages
+                )
+                break
+            rows, next_key, _ = self._page(
+                operation, "ka06550", THEME_PATH, body, "result_list", next_key
+            )
+            pages += 1
+        return SectorSnapshot(
+            code=group_code,
+            change_pct=change_pct,
+            return_pct=return_pct,
+            members=tuple(found.values()),
+        )
+
     # --- 연속 조회 ---
 
     def _collect[T: (DailyBar, InvestorFlow)](
@@ -298,7 +437,7 @@ class KiwoomAdapter:
         oldest: dt.date | None = None
         next_key: str | None = None
         while True:
-            rows, next_key = self._page(operation, api_id, path, body, rows_key, next_key)
+            rows, next_key, _ = self._page(operation, api_id, path, body, rows_key, next_key)
             items = [self._parse(operation, parse, row) for row in rows if not _is_blank(row)]
             for item in items:
                 if start <= item.date <= end:
@@ -332,8 +471,11 @@ class KiwoomAdapter:
         body: dict[str, str],
         rows_key: str,
         next_key: str | None,
-    ) -> tuple[list[Any], str | None]:
-        """한 쪽을 받아 행 목록과 다음 쪽의 `next-key`(더 없으면 `None`)를 돌려준다."""
+    ) -> tuple[list[Any], str | None, dict[str, Any]]:
+        """한 쪽을 받아 행 목록, 다음 쪽의 `next-key`(더 없으면 `None`), 응답 본문을 돌려준다.
+
+        본문은 최상위 값을 읽는 조회(테마)가 쓴다. 조회 결과가 없으면 빈 본문이다.
+        """
         for may_reissue in (True, False):
             token = self._token()
             headers = {**_JSON_HEADERS, "api-id": api_id, "authorization": f"Bearer {token}"}
@@ -356,7 +498,7 @@ class KiwoomAdapter:
             break
         if str(payload.get("return_code")) != "0":
             if code in NO_DATA_CODES:
-                return [], None
+                return [], None, {}
             raise self._failure(operation, response, code)
         rows = payload.get(rows_key)
         if not isinstance(rows, list):
@@ -367,7 +509,7 @@ class KiwoomAdapter:
                 self._caller.sanitize(response.text),
             )
         has_more = response.headers.get("cont-yn") == "Y"
-        return rows, (response.headers.get("next-key") or None) if has_more else None
+        return rows, (response.headers.get("next-key") or None) if has_more else None, payload
 
     def _payload(self, operation: str, response: httpx.Response) -> dict[str, Any]:
         try:

@@ -1,12 +1,12 @@
-"""뉴스, AI 요약, 실적 발표일, 마지막 성공 시각의 조회 함수 테스트."""
+"""뉴스, AI 요약, 실적 발표일의 조회 함수 테스트."""
 
 import datetime as dt
 
 from sqlalchemy.orm import Session
 
 from alpha_desk import queries
-from alpha_desk.domain import EventCategory, Importance, Market, RunStatus, Sentiment, SymbolKind
-from alpha_desk.models import CollectRun, Event, News, NewsSummary, Symbol
+from alpha_desk.domain import EventCategory, Importance, Market, Sentiment, SymbolKind
+from alpha_desk.models import Event, News, NewsSummary, Symbol
 
 BASE = dt.datetime(2026, 12, 30, 0, 0, tzinfo=dt.UTC)
 TODAY = dt.date(2026, 12, 30)
@@ -58,18 +58,6 @@ def _add_earnings(
     session.add(event)
     session.flush()
     return event
-
-
-def _add_run(session: Session, job: str, status: RunStatus, started_at: dt.datetime) -> None:
-    session.add(
-        CollectRun(
-            job=job,
-            started_at=started_at,
-            finished_at=started_at + dt.timedelta(minutes=2),
-            status=status,
-        )
-    )
-    session.flush()
 
 
 def test_recent_news_returns_latest_first_up_to_limit(session: Session) -> None:
@@ -214,24 +202,3 @@ def test_next_earnings_same_date_keeps_first_stored(session: Session) -> None:
     _add_earnings(session, symbol, "manual-1", dt.date(2027, 1, 27), source="manual")
 
     assert queries.next_earnings(session, [symbol.id], TODAY) == {symbol.id: first}
-
-
-def test_last_success_at_returns_latest_successful_start(session: Session) -> None:
-    _add_run(session, "briefing_us", RunStatus.SUCCESS, BASE - dt.timedelta(days=2))
-    _add_run(session, "briefing_us", RunStatus.SUCCESS, BASE - dt.timedelta(days=1))
-    _add_run(session, "briefing_us", RunStatus.FAILED, BASE)
-    _add_run(session, "briefing_us", RunStatus.SKIPPED, BASE + dt.timedelta(hours=1))
-    _add_run(session, "briefing_kr", RunStatus.SUCCESS, BASE + dt.timedelta(hours=2))
-
-    found = queries.last_success_at(session, "briefing_us")
-
-    assert found == BASE - dt.timedelta(days=1)
-    assert found is not None and found.tzinfo is dt.UTC
-
-
-def test_last_success_at_without_success_is_none(session: Session) -> None:
-    _add_run(session, "briefing_us", RunStatus.FAILED, BASE)
-    _add_run(session, "briefing_us", RunStatus.RUNNING, BASE + dt.timedelta(hours=1))
-
-    assert queries.last_success_at(session, "briefing_us") is None
-    assert queries.last_success_at(session, "news") is None

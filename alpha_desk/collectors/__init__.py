@@ -29,6 +29,9 @@ from alpha_desk.ports import Adapter, CompanySource
 logger = logging.getLogger(__name__)
 
 KST = ZoneInfo("Asia/Seoul")
+# 시장의 현지 시간대. 기대 거래일과 브리핑 날짜의 기준이다
+MARKET_ZONES = {Market.KR: KST, Market.US: ZoneInfo("America/New_York")}
+MARKET_CLOSE_HOUR = 16  # 현지 시각으로 이때 거래일이 바뀐다고 본다(두 시장 모두)
 # 시장별로 기업 식별자를 두는 `symbol`의 컬럼
 IDENTIFIER_COLUMNS = {Market.KR: "dart_corp_code", Market.US: "sec_cik"}
 
@@ -77,6 +80,33 @@ def years_before(day: dt.date, years: int) -> dt.date:
         return day.replace(year=day.year - years)
     except ValueError:  # 2월 29일에서 평년으로 가는 경우
         return day.replace(year=day.year - years, day=28)
+
+
+def expected_day(market: Market, now: dt.datetime) -> dt.date:
+    """지금 그 시장에서 마지막으로 끝난(또는 끝났어야 할) 거래일.
+
+    그 시장 현지 시각 16시에 날이 바뀌고, 주말이면 앞선 금요일이다. 공휴일은 모른다(휴장일에는
+    지수의 마지막 일봉 날짜가 이 값보다 앞선다).
+    """
+    local = now.astimezone(MARKET_ZONES[market])
+    day = (local - dt.timedelta(hours=MARKET_CLOSE_HOUR)).date()
+    while day.weekday() >= 5:
+        day -= dt.timedelta(days=1)
+    return day
+
+
+def trailing_return(closes: Sequence[float], days: int) -> float | None:
+    """오름차순 종가 목록의 마지막 값이 `days`개 앞의 값보다 몇 % 올랐는지.
+
+    종가가 `days + 1`개보다 적거나 기준 종가가 0 이하면 `None`이다. 섹터 수집과 주도주 판정이
+    함께 쓴다.
+    """
+    if days < 1 or len(closes) < days + 1:
+        return None
+    base = closes[-1 - days]
+    if base <= 0:
+        return None
+    return (closes[-1] / base - 1) * 100
 
 
 def format_changes_from(error: AdapterError | None) -> tuple[FormatChange, ...]:

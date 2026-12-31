@@ -4,8 +4,9 @@ import datetime as dt
 from collections.abc import Iterator
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
+from fastapi import Path as PathParam
 from fastapi import Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
@@ -165,6 +166,12 @@ def format_amount(value: int | None, currency: str | None) -> str:
     return "-" if value is None else f"{to_amount_unit(value, currency):,}"
 
 
+def format_trade_amount(value: int | None, currency: str | None) -> str:
+    """거래대금. 재무 금액과 같은 단위로 적되, 0보다 크지만 반올림하면 0인 값은 `1 미만`이다."""
+    text = format_amount(value, currency)
+    return "1 미만" if value and value > 0 and text == "0" else text
+
+
 def amount_negative(value: int | None, currency: str | None) -> bool:
     """재무 금액을 적자 색으로 칠할지. 글자와 어긋나지 않도록 표에 적는 값으로 정한다."""
     return value is not None and to_amount_unit(value, currency) < 0
@@ -213,6 +220,7 @@ TEMPLATES.env.filters["days_left"] = format_days_left
 TEMPLATES.env.filters["multiple"] = format_multiple
 TEMPLATES.env.filters["percent"] = format_percent
 TEMPLATES.env.filters["amount"] = format_amount
+TEMPLATES.env.filters["trade_amount"] = format_trade_amount
 TEMPLATES.env.filters["amount_negative"] = amount_negative
 TEMPLATES.env.filters["amount_unit"] = amount_unit
 TEMPLATES.env.filters["date"] = format_date
@@ -232,6 +240,9 @@ TEMPLATES.env.filters["direction"] = direction
 TEMPLATES.env.filters["eok_direction"] = eok_direction
 
 ERROR_TITLES = {400: "잘못된 요청", 403: "허용되지 않은 요청", 404: "없는 주소", 500: "서버 오류"}
+# 주소로 받는 섹터 그룹 id. SQLite 정수 범위를 넘는 값은 조회에서 오류가 나므로 검증에서 막는다
+SQLITE_INT_MAX = 2**63 - 1
+GroupId = Annotated[int, PathParam(ge=-SQLITE_INT_MAX, le=SQLITE_INT_MAX)]
 
 
 def get_session(request: Request) -> Iterator[Session]:

@@ -6,11 +6,19 @@ import time
 from collections.abc import Callable
 
 import pytest
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, delete, func, select
 from sqlalchemy.orm import Session
 
-from alpha_desk import alerts, briefing, queries, routing, settings
-from alpha_desk.collectors import FormatChange, disclosures, flows, news, prices
+from alpha_desk import alerts, briefing, leading, queries, routing, settings
+from alpha_desk.collectors import (
+    FormatChange,
+    disclosures,
+    expected_day,
+    flows,
+    news,
+    prices,
+    sectors,
+)
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
 from alpha_desk.domain import (
@@ -24,7 +32,15 @@ from alpha_desk.domain import (
     SymbolKind,
     TemporaryError,
 )
-from alpha_desk.models import CollectRun, News, NewsSummary, Symbol
+from alpha_desk.models import (
+    AlertLog,
+    CollectRun,
+    MarketBriefing,
+    News,
+    NewsSummary,
+    PriceDaily,
+    Symbol,
+)
 from alpha_desk.scheduler import (
     JOBS,
     KST,
@@ -247,6 +263,19 @@ def test_run_now_while_running_runs_once_after_it_ends(
     assert len(job.calls) == 3
 
 
+def test_pending_jobs_lists_requests_not_started_yet(context: JobContext) -> None:
+    job = _BlockingJob()
+    scheduler = _scheduler(context, job)
+    thread = job.run_first(scheduler)
+    try:
+        assert scheduler.pending_jobs() == []  # 실행 중인 것은 대기가 아니다
+        scheduler.run_now("sample", only_new=True)
+        assert scheduler.pending_jobs() == ["sample"]
+    finally:
+        job.finish(thread)
+    assert scheduler.pending_jobs() == [] and len(job.calls) == 2
+
+
 def test_run_now_while_running_runs_after_a_failed_run(
     context: JobContext, session: Session
 ) -> None:
@@ -439,23 +468,129 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Market]]:
     monkeypatch.setattr(prices, "collect", collector("일봉", 3))
     monkeypatch.setattr(flows, "collect", collector("수급", 2))
     monkeypatch.setattr(disclosures, "collect", collector("공시", 1))
+    monkeypatch.setattr(sectors, "collect", collector("섹터", 4))
+    monkeypatch.setattr(leading, "judge", collector("판정", 6))
     monkeypatch.setattr(alerts, "send_moves", sender("급등락"))
     monkeypatch.setattr(alerts, "send_disclosures", sender("공시 알림"))
     return seen
 
 
-def test_collect_jobs_send_moves_after_bars(
+def test_collect_jobs_run_steps_in_order(
     context: JobContext, calls: list[tuple[str, Market]]
 ) -> None:
     kr = collect_kr(context)
-    assert calls == [("일봉", Market.KR), ("급등락", Market.KR), ("수급", Market.KR)]
-    assert (kr.row_count, kr.adapters) == (5, ("일봉", "수급"))
+    assert calls == [
+        ("일봉", Market.KR),
+        ("급등락", Market.KR),
+        ("수급", Market.KR),
+        ("섹터", Market.KR),
+        ("판정", Market.KR),
+    ]
+    assert (kr.row_count, kr.adapters) == (15, ("일봉", "수급", "섹터", "판정"))
     assert kr.notes == ("알림 실패: telegram(급등락)",)
 
     calls.clear()
     us = collect_us(context)
-    assert calls == [("일봉", Market.US), ("급등락", Market.US)]
-    assert (us.row_count, us.notes) == (3, ("알림 실패: telegram(급등락)",))
+    assert calls == [
+        ("일봉", Market.US),
+        ("급등락", Market.US),
+        ("섹터", Market.US),
+        ("판정", Market.US),
+    ]
+    assert (us.row_count, us.notes) == (13, ("알림 실패: telegram(급등락)",))
+
+
+@pytest.mark.parametrize(
+    ("job", "market", "index", "rest"),
+    [
+        (collect_kr, Market.KR, "KR:KOSPI", [("수급", Market.KR)]),
+        (collect_us, Market.US, "US:SPX", []),
+    ],
+)
+def test_collect_jobs_skip_sectors_when_benchmark_bars_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    context: JobContext,
+    calls: list[tuple[str, Market]],
+    job: Callable[[JobContext], JobResult],
+    market: Market,
+    index: str,
+    rest: list[tuple[str, Market]],
+) -> None:
+    def failing(_context: JobContext, *_args: object) -> JobResult:
+        return JobResult(row_count=1, failed_targets=(index,))
+
+    monkeypatch.setattr(prices, "collect", failing)
+    result = job(context)
+    # 급등락 알림과 수급은 그대로 하고, 섹터 수집과 판정만 하지 않는다
+    assert calls == [("급등락", market), *rest]
+    assert result.failed_targets == (index, f"{market}:sectors")
+    code = index.split(":")[1]
+    assert f"섹터 수집·판정 안 함: {market} (기준 지수 {code} 일봉 실패)" in result.notes
+
+
+def test_collect_jobs_run_sectors_when_other_bars_failed(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, calls: list[tuple[str, Market]]
+) -> None:
+    def failing(_context: JobContext, *_args: object) -> JobResult:
+        # 다른 지수나 종목, 다른 시장의 기준 지수는 섹터 수집을 막지 않는다
+        return JobResult(failed_targets=("KR:KOSDAQ", "KR:005930", "US:SPX"))
+
+    monkeypatch.setattr(prices, "collect", failing)
+    result = collect_kr(context)
+    assert calls[-2:] == [("섹터", Market.KR), ("판정", Market.KR)]
+    assert result.failed_targets == ("KR:KOSDAQ", "KR:005930", "US:SPX")
+
+
+def test_collect_jobs_use_benchmark_setting(
+    monkeypatch: pytest.MonkeyPatch,
+    context: JobContext,
+    session: Session,
+    calls: list[tuple[str, Market]],
+) -> None:
+    settings.put(session, "leading.benchmark", {"KR": "KOSDAQ", "US": "SPX"})
+    session.commit()
+    monkeypatch.setattr(prices, "collect", lambda *_args: JobResult(failed_targets=("KR:KOSDAQ",)))
+    assert collect_kr(context).failed_targets == ("KR:KOSDAQ", "KR:sectors")
+    assert ("섹터", Market.KR) not in calls
+
+
+def test_collect_kr_judges_even_if_some_themes_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    context: JobContext,
+    session: Session,
+    calls: list[tuple[str, Market]],
+) -> None:
+    def partly_failed(_context: JobContext, _market: Market, now: dt.datetime) -> JobResult:
+        assert now.tzinfo is not None
+        return JobResult(
+            row_count=2,
+            failed_targets=("KR:theme:155", "KR:theme:남은 3개"),
+            adapters=("kiwoom",),
+            error_kind=ErrorKind.TEMPORARY,
+        )
+
+    monkeypatch.setattr(sectors, "collect", partly_failed)
+    _scheduler(context, collect_kr).run_job("sample")
+
+    assert calls[-1] == ("판정", Market.KR)
+    (run,) = _runs(session)
+    assert (run.status, run.row_count) == (RunStatus.FAILED, 13)
+    assert (run.adapter, run.error_kind) == ("일봉, 수급, kiwoom, 판정", ErrorKind.TEMPORARY)
+    assert run.error_message.splitlines()[0] == "실패한 대상: KR:theme:155, KR:theme:남은 3개"
+
+
+def test_collect_kr_records_judge_skip_note_as_success(
+    monkeypatch: pytest.MonkeyPatch,
+    context: JobContext,
+    session: Session,
+    calls: list[tuple[str, Market]],
+) -> None:
+    note = "판정 안 함: KR 26/12/30 (값 있는 그룹 30/264)"
+    monkeypatch.setattr(leading, "judge", lambda *_args: JobResult(notes=(note,)))
+    _scheduler(context, collect_kr).run_job("sample")
+    (run,) = _runs(session)
+    assert run.status == RunStatus.SUCCESS
+    assert run.error_message.splitlines() == ["알림 실패: telegram(급등락)", note]
 
 
 def test_disclosure_jobs_send_disclosures_after_collecting(
@@ -488,9 +623,10 @@ def test_alert_unexpected_error_keeps_collected_result(
         _scheduler(context, collect_kr).run_job("sample")
 
     (run,) = _runs(session)
-    assert (run.status, run.row_count, run.error_kind) == (RunStatus.SUCCESS, 5, None)
+    assert (run.status, run.row_count, run.error_kind) == (RunStatus.SUCCESS, 15, None)
     assert run.error_message == "알림 실패: 내부 오류"
-    assert calls == [("일봉", Market.KR), ("수급", Market.KR)]  # 남은 단계도 실행한다
+    # 남은 단계도 실행한다
+    assert [name for name, _ in calls] == ["일봉", "수급", "섹터", "판정"]
     assert "알림 발송 중 내부 오류" in caplog.text and "알림 조립 오류" in caplog.text
 
 
@@ -753,13 +889,94 @@ def test_job_table_has_collect_jobs_and_daily_cleanup() -> None:
         ("macro", "거시지표", Schedule((dt.time(7, 30), dt.time(18, 0)))),
         ("events", "이벤트", Schedule(dt.time(7, 0))),
         ("news", "뉴스", Schedule((dt.time(7, 0), dt.time(12, 0), dt.time(18, 0)))),
-        ("briefing_kr", "국장 뉴스 요약", Schedule(dt.time(19, 0), "mon-fri")),
-        ("briefing_us", "미장 뉴스 요약", Schedule(dt.time(8, 0), "tue-sat")),
+        ("briefing_kr", "국장 브리핑", Schedule(dt.time(19, 0), "mon-fri")),
+        ("briefing_us", "미장 브리핑", Schedule(dt.time(8, 0), "tue-sat")),
         ("cleanup", "이력·뉴스 정리", DAILY_4AM),
+        ("rejudge_kr", "국장 주도 섹터 재계산", None),
+        ("rejudge_us", "미장 주도 섹터 재계산", None),
     ]
 
 
-# --- 뉴스, 뉴스 요약 ---
+# --- 일정 없는 작업(주도 섹터 재계산) ---
+
+
+def _manual_scheduler(context: JobContext, ran: list[dict[str, object]]) -> Scheduler:
+    """일정 있는 작업 `sample`과 일정 없는 작업 `manual`. `manual`은 받은 인자를 적어 둔다."""
+
+    def manual(_context: JobContext, **options: object) -> JobResult:
+        ran.append(options)
+        return JobResult(row_count=1)
+
+    jobs = [
+        Job("sample", "시험 작업", lambda _: JobResult(), DAILY_4AM),
+        Job("manual", "수동 작업", manual, None),
+    ]
+    return Scheduler(context, jobs)
+
+
+def test_missed_jobs_skips_job_without_schedule(context: JobContext, session: Session) -> None:
+    scheduler = _manual_scheduler(context, [])
+    now = dt.datetime(2026, 1, 2, 12, 0, tzinfo=KST)
+    # 성공한 적이 없어도 일정 없는 작업은 놓친 것이 아니다. 일정 있는 작업은 그대로다
+    assert scheduler.missed_jobs(now) == ["sample"]
+    session.add(CollectRun(job="manual", started_at=now, status=RunStatus.FAILED))
+    session.commit()
+    assert scheduler.missed_jobs(now + dt.timedelta(days=30)) == ["sample"]
+
+
+def test_start_neither_registers_nor_runs_job_without_schedule(
+    context: JobContext, session: Session
+) -> None:
+    ran: list[dict[str, object]] = []
+    scheduler = _manual_scheduler(context, ran)
+    scheduler.start(dt.datetime(2026, 1, 2, 12, 0, tzinfo=KST))
+    try:
+        assert [job.id for job in scheduler._scheduler.get_jobs() if job.id == "manual"] == []
+        assert scheduler._scheduler.get_job("sample") is not None
+        deadline = time.monotonic() + 5
+        while not _runs(session) and time.monotonic() < deadline:
+            time.sleep(0.01)  # 놓친 `sample`의 보충이 끝나기를 기다린다
+    finally:
+        scheduler.shutdown()
+    assert [run.job for run in _runs(session)] == ["sample"]
+    assert ran == []
+
+
+def test_job_without_schedule_runs_on_request_with_options(
+    context: JobContext, session: Session
+) -> None:
+    ran: list[dict[str, object]] = []
+    scheduler = _manual_scheduler(context, ran)
+    scheduler.run_now("manual", start=dt.date(2026, 10, 1))
+    assert ran == [{"start": dt.date(2026, 10, 1)}]
+    (run,) = _runs(session)
+    assert (run.job, run.status, run.row_count) == ("manual", RunStatus.SUCCESS, 1)
+
+
+def test_rejudge_jobs_pass_market_and_start_to_judge(
+    context: JobContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[Market, dt.date | None]] = []
+
+    def judge(_context: JobContext, market: Market, start: dt.date | None = None) -> JobResult:
+        calls.append((market, start))
+        return JobResult(row_count=2)
+
+    monkeypatch.setattr(leading, "judge", judge)
+    scheduler = Scheduler(context)
+    scheduler.run_now("rejudge_us", start=dt.date(2026, 10, 1))
+    scheduler.run_now("rejudge_kr", start=None)
+    scheduler.run_job("rejudge_kr")  # 명령으로 실행해도 처음부터다
+    # 시작일이 없으면 가장 이른 날짜를 넘긴다(`judge`는 날짜가 없으면 마지막 판정일 뒤만 판정한다)
+    assert calls == [
+        (Market.US, dt.date(2026, 10, 1)),
+        (Market.KR, dt.date.min),
+        (Market.KR, dt.date.min),
+    ]
+    assert all(job.schedule is not None for job in JOBS if not job.name.startswith("rejudge_"))
+
+
+# --- 뉴스, 브리핑 ---
 
 
 def test_news_and_briefing_jobs_fire_on_schedule() -> None:
@@ -768,17 +985,27 @@ def test_news_and_briefing_jobs_fire_on_schedule() -> None:
     assert schedules["briefing_kr"].label() == "mon-fri 19:00"
     assert schedules["briefing_us"].label() == "tue-sat 08:00"
     friday = dt.datetime(2026, 1, 2, 12, 30, tzinfo=KST)
-    # 뉴스는 주말에도 받는다. 요약은 그 시장의 수집(국내 18:00, 미국 07:30)과 뉴스 수집 뒤다
+    # 뉴스는 주말에도 받는다. 브리핑은 그 시장의 수집(국내 18:00, 미국 07:30)과 뉴스 수집 뒤다
     assert _fire_times(schedules["news"], friday, 3) == ["Fri 18:00", "Sat 07:00", "Sat 12:00"]
     assert _fire_times(schedules["briefing_kr"], friday, 2) == ["Fri 19:00", "Mon 19:00"]
     assert _fire_times(schedules["briefing_us"], friday, 2) == ["Sat 08:00", "Tue 08:00"]
 
 
-def test_briefing_job_names_match_briefing_module() -> None:
-    # 요약이 기준 시각(마지막 성공 실행)을 이 이름으로 찾는다
-    funcs = {job.name: job.func for job in JOBS}
-    assert funcs[briefing.BRIEFING_JOBS[Market.KR]] is briefing_kr
-    assert funcs[briefing.BRIEFING_JOBS[Market.US]] is briefing_us
+def test_briefing_jobs_wait_for_collect_job_of_their_market() -> None:
+    # 브리핑이 수집 이력을 찾는 이름(`queries.COLLECT_JOBS`)과 기다리거나 실행할 작업이 같아야 한다
+    jobs = {job.name: job for job in JOBS}
+    assert (jobs["briefing_kr"].func, jobs["briefing_kr"].collects) == (
+        briefing_kr,
+        queries.COLLECT_JOBS[Market.KR],
+    )
+    assert (jobs["briefing_us"].func, jobs["briefing_us"].collects) == (
+        briefing_us,
+        queries.COLLECT_JOBS[Market.US],
+    )
+    assert jobs[queries.COLLECT_JOBS[Market.KR]].func is collect_kr
+    assert jobs[queries.COLLECT_JOBS[Market.US]].func is collect_us
+    # 수집 작업을 기다리는 것은 브리핑뿐이다
+    assert [job.name for job in JOBS if job.collects] == ["briefing_kr", "briefing_us"]
 
 
 def test_news_job_collects_with_aware_now(
@@ -858,66 +1085,281 @@ def _add_news(session: Session, symbol_id: int, published_at: dt.datetime, key: 
     session.commit()
 
 
+@pytest.fixture(autouse=True)
+def _fixed_expected_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """브리핑이 보는 기대 거래일을 테스트를 시작할 때의 값으로 묶는다.
+
+    브리핑 작업은 실제 현재 시각을 쓴다. 준비(`_ready_market`)와 실행 사이에 현지 16:00을 넘겨도
+    준비한 일봉의 날짜와 기대 거래일이 어긋나지 않는다.
+    """
+    now = dt.datetime.now(dt.UTC)
+    days = {market: expected_day(market, now) for market in Market}
+    monkeypatch.setattr(briefing, "expected_day", lambda market, _now: days[market])
+
+
 def _briefing_scheduler(context: JobContext) -> Scheduler:
+    """브리핑 작업만 있는 스케줄러. 수집 이력이 없어 수집을 실행하려 하면 그 작업이 실패한다."""
     return Scheduler(context, [job for job in JOBS if job.name.startswith("briefing_")])
 
 
-def test_briefing_jobs_summarize_own_market_and_record_success(
+def _ready_market(session: Session, market: Market, code: str, name: str) -> Symbol:
+    """브리핑을 만들 수 있는 시장과 그 시장의 관심종목 하나를 돌려준다.
+
+    기대 거래일(`_fixed_expected_day`가 묶어 둔 날)에 기준 지수와 관심종목의 일봉이 있고, 그 시장의
+    수집이 방금 끝났다. 관심종목에는 방금 게시된 뉴스가 한 건 있다.
+    """
+    day = briefing.expected_day(market, dt.datetime.now(dt.UTC))
+    benchmark = settings.get(session, "leading.benchmark")[market]
+    currency = "KRW" if market == Market.KR else "USD"
+    index = Symbol(
+        market=market, code=benchmark, name=benchmark, kind=SymbolKind.INDEX, currency=currency
+    )
+    session.add(index)
+    stock = _add_watch_news(session, market, code, name)
+    for symbol in (index, stock):
+        for date, close in ((day - dt.timedelta(days=1), 100.0), (day, 110.0)):
+            session.add(
+                PriceDaily(
+                    symbol_id=symbol.id,
+                    date=date,
+                    open=close,
+                    high=close,
+                    low=close,
+                    close=close,
+                    volume=10,
+                )
+            )
+    started = dt.datetime.now(dt.UTC)
+    session.add(
+        CollectRun(
+            job=queries.COLLECT_JOBS[market],
+            started_at=started,
+            finished_at=started,
+            status=RunStatus.SUCCESS,
+        )
+    )
+    session.commit()
+    return stock
+
+
+def _briefing_runs(session: Session) -> list[CollectRun]:
+    """브리핑 작업의 이력만. 준비해 둔 수집 이력은 뺀다."""
+    return [run for run in _runs(session) if run.job.startswith("briefing_")]
+
+
+def _reply(*stocks: dict[str, str], text: str = "시장 문장이다.") -> str:
+    return json.dumps({"briefing": text, "stocks": list(stocks)}, ensure_ascii=False)
+
+
+def _lines(message: Message) -> list[str]:
+    return [line for section in message.sections for line in section.lines]
+
+
+def test_briefing_jobs_make_and_send_own_market_and_record_success(
     monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
 ) -> None:
-    _add_watch_news(session, Market.KR, "005930", "삼성전자")
-    _add_watch_news(session, Market.US, "AAPL", "Apple Inc.")
-    stocks = [
-        {"code": "005930", "summary": "국장 요약이다.", "sentiment": "positive"},
-        {"code": "AAPL", "summary": "미장 요약이다.", "sentiment": "negative"},
-    ]
-    writer = _FakeWriter(json.dumps({"stocks": stocks}, ensure_ascii=False))
-    _register_writer(monkeypatch, context.config, writer)
+    _ready_market(session, Market.KR, "005930", "삼성전자")
+    _ready_market(session, Market.US, "AAPL", "Apple Inc.")
+    writer = _FakeWriter(
+        _reply(
+            {"code": "005930", "summary": "국장 요약이다.", "sentiment": "positive"},
+            {"code": "AAPL", "summary": "미장 요약이다.", "sentiment": "negative"},
+        )
+    )
+    notifier = _register_writer(monkeypatch, context.config, writer)
     scheduler = _briefing_scheduler(context)
 
     scheduler.run_job("briefing_kr")
     scheduler.run_job("briefing_us")
 
-    # 시장마다 그 시장의 종목만 보낸다. 다른 시장의 답은 버리고 사유를 이력에 적는다
+    # 시장마다 그 시장의 본문과 종목만 보낸다. 다른 시장의 답은 버리고 사유를 이력에 적는다
     kr_prompt, us_prompt = writer.prompts
-    assert "삼성전자 (005930)" in kr_prompt and "AAPL" not in kr_prompt
-    assert "Apple Inc. (AAPL)" in us_prompt and "005930" not in us_prompt
-    kr, us = _runs(session)
+    assert "국장 브리핑" in kr_prompt and "삼성전자 (005930)" in kr_prompt
+    assert "AAPL" not in kr_prompt
+    assert "미장 브리핑" in us_prompt and "Apple Inc. (AAPL)" in us_prompt
+    assert "005930" not in us_prompt
+    kr, us = _briefing_runs(session)
+    # 건수는 브리핑 1과 종목 요약 1이다
     assert (kr.job, kr.status, kr.row_count, kr.adapter) == (
         "briefing_kr",
         RunStatus.SUCCESS,
-        1,
+        2,
         "gemini",
     )
     assert (us.job, us.status, us.row_count, us.error_kind) == (
         "briefing_us",
         RunStatus.SUCCESS,
-        1,
+        2,
         None,
     )
     assert kr.error_message == "AI 요약 버림: AAPL(보내지 않은 코드)"
     summaries = session.execute(select(NewsSummary.summary, NewsSummary.sentiment)).all()
     assert sorted(summaries) == [("국장 요약이다.", "positive"), ("미장 요약이다.", "negative")]
+    stored = session.execute(select(MarketBriefing.market, MarketBriefing.ai_text)).all()
+    assert sorted(stored) == [("KR", "시장 문장이다."), ("US", "시장 문장이다.")]
+    # 시장마다 시장 브리핑과 관심종목 요약 두 메시지가 가고 발송 기록이 남는다
+    kr_day = briefing.expected_day(Market.KR, kr.started_at)
+    us_day = briefing.expected_day(Market.US, us.started_at)
+    assert [message.title.split(" · ")[0] for message in notifier.sent] == [
+        "🇰🇷 국장 브리핑",
+        "🇰🇷 국장 관심종목",
+        "🇺🇸 미장 브리핑",
+        "🇺🇸 미장 관심종목",
+    ]
+    assert "시장 문장이다." in _lines(notifier.sent[0])
+    assert "👍 삼성전자: 국장 요약이다." in _lines(notifier.sent[1])
+    logs = session.execute(select(AlertLog.kind, AlertLog.dedup_key, AlertLog.channel)).all()
+    assert logs == [
+        ("briefing", f"KR:{kr_day:%Y-%m-%d}:market", "telegram"),
+        ("briefing", f"KR:{kr_day:%Y-%m-%d}:watch", "telegram"),
+        ("briefing", f"US:{us_day:%Y-%m-%d}:market", "telegram"),
+        ("briefing", f"US:{us_day:%Y-%m-%d}:watch", "telegram"),
+    ]
 
 
-def test_briefing_job_without_configured_writer_is_skipped_as_success(
+def test_briefing_job_without_configured_writer_sends_numbers_as_success(
     monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
 ) -> None:
-    _add_watch_news(session, Market.KR, "005930", "삼성전자")
+    _ready_market(session, Market.KR, "005930", "삼성전자")
     writer = _FakeWriter()
     writer.configured = False  # 키가 없는 상태
-    _register_writer(monkeypatch, context.config, writer)
+    notifier = _register_writer(monkeypatch, context.config, writer)
 
     _briefing_scheduler(context).run_job("briefing_kr")
 
-    (run,) = _runs(session)
-    assert (run.status, run.row_count, run.adapter, run.error_kind) == (
+    (run,) = _briefing_runs(session)
+    assert (run.status, run.row_count, run.adapter, run.error_kind, run.error_message) == (
         RunStatus.SUCCESS,
-        0,
+        1,
+        None,
         None,
         None,
     )
     assert writer.prompts == []
+    market_message, watch_message = notifier.sent
+    assert "AI 요약 없음" in _lines(market_message)
+    assert [section.heading for section in watch_message.sections] == ["📈 등락 (등락률 · 종가)"]
+
+
+def test_briefing_job_without_channels_only_stores(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    _ready_market(session, Market.KR, "005930", "삼성전자")
+    monkeypatch.setattr(routing, "ADAPTER_FACTORIES", [])
+    routing.register_adapters(context.config)
+
+    _briefing_scheduler(context).run_job("briefing_kr")
+
+    (run,) = _briefing_runs(session)
+    assert (run.status, run.row_count, run.error_message) == (RunStatus.SUCCESS, 1, None)
+    assert session.scalars(select(MarketBriefing.market)).all() == ["KR"]
+    assert session.scalars(select(AlertLog)).all() == []
+
+
+def test_briefing_job_on_holiday_is_success_without_sending(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    _ready_market(session, Market.KR, "005930", "삼성전자")
+    # 기준 지수의 마지막 일봉이 기대 거래일보다 앞선 날이다
+    day = briefing.expected_day(Market.KR, dt.datetime.now(dt.UTC))
+    session.execute(delete(PriceDaily).where(PriceDaily.date == day))
+    session.commit()
+    writer = _FakeWriter(_reply())
+    notifier = _register_writer(monkeypatch, context.config, writer)
+
+    _briefing_scheduler(context).run_job("briefing_kr")
+
+    (run,) = _briefing_runs(session)
+    assert (run.status, run.row_count) == (RunStatus.SUCCESS, 0)
+    assert run.error_message.startswith("브리핑 안 함: KR (지수 일봉 ")
+    assert writer.prompts == [] and notifier.sent == []
+    assert session.scalars(select(MarketBriefing)).all() == []
+
+
+def test_briefing_job_send_failure_is_recorded_and_resent_on_rerun(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    _ready_market(session, Market.KR, "005930", "삼성전자")
+    notifier = _register_writer(monkeypatch, context.config, _FakeWriter(_reply()))
+    notifier.error = TemporaryError("telegram", "send", "서버 오류")
+    scheduler = _briefing_scheduler(context)
+
+    scheduler.run_job("briefing_kr")
+
+    # 발송 실패는 브리핑 작업의 실패다. 실패 대상은 채널 이름이고 브리핑은 저장돼 있다
+    (failed,) = _briefing_runs(session)
+    assert (failed.status, failed.row_count) == (RunStatus.FAILED, 1)
+    assert failed.error_message == "실패한 대상: telegram\n알림 실패: telegram(브리핑)"
+    assert session.scalars(select(MarketBriefing.ai_text)).all() == ["시장 문장이다."]
+
+    # 다시 실행하면 가지 않은 메시지가 가고, 한 번 더 실행해도 다시 가지 않는다
+    notifier.error = None
+    scheduler.run_job("briefing_kr")
+    scheduler.run_job("briefing_kr")
+    assert [run.status for run in _briefing_runs(session)] == [
+        RunStatus.FAILED,
+        RunStatus.SUCCESS,
+        RunStatus.SUCCESS,
+    ]
+    assert [message.title.split(" · ")[0] for message in notifier.sent] == [
+        "🇰🇷 국장 브리핑",
+        "🇰🇷 국장 관심종목",
+    ]
+
+
+def test_briefing_job_runs_collect_job_when_no_finished_run(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    _ready_market(session, Market.KR, "005930", "삼성전자")
+    session.execute(delete(CollectRun))
+    session.commit()
+    monkeypatch.setattr(routing, "ADAPTER_FACTORIES", [])
+    routing.register_adapters(context.config)
+    collected: list[dict[str, object]] = []
+
+    def collect(_context: JobContext, **options: object) -> JobResult:
+        collected.append(options)
+        return JobResult(row_count=5)
+
+    jobs = [
+        Job("collect_kr", "국내 수집", collect, Schedule(dt.time(18, 0), "mon-fri")),
+        next(job for job in JOBS if job.name == "briefing_kr"),
+    ]
+
+    Scheduler(context, jobs).run_job("briefing_kr")
+
+    # 수집은 작업 실행 틀을 거쳐 한 번 실행되고 이력이 남는다. 브리핑은 그 이력으로 이어 간다
+    assert collected == [{}]
+    assert sorted((run.job, run.status, run.row_count) for run in _runs(session)) == [
+        ("briefing_kr", RunStatus.SUCCESS, 1),
+        ("collect_kr", RunStatus.SUCCESS, 5),
+    ]
+
+
+def test_briefing_job_without_usable_collect_run_fails_with_collect_target(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    monkeypatch.setattr(routing, "ADAPTER_FACTORIES", [])
+    routing.register_adapters(context.config)
+
+    def broken(_context: JobContext) -> JobResult:
+        raise RuntimeError("수집이 터짐")
+
+    jobs = [
+        Job("collect_us", "미국 수집", broken, Schedule(dt.time(7, 30), "tue-sat")),
+        next(job for job in JOBS if job.name == "briefing_us"),
+    ]
+
+    Scheduler(context, jobs).run_job("briefing_us")
+
+    # 예외로 끝난 수집은 쓸 이력이 아니다. 수집을 한 번만 실행하고 실패로 끝낸다
+    runs = {run.job: run for run in _runs(session)}
+    assert len(runs) == 2 == len(_runs(session))
+    assert runs["collect_us"].status == RunStatus.FAILED
+    assert (runs["briefing_us"].status, runs["briefing_us"].error_message) == (
+        RunStatus.FAILED,
+        "실패한 대상: US:collect",
+    )
 
 
 @pytest.mark.parametrize(
@@ -939,85 +1381,99 @@ def test_briefing_job_ai_failure_is_recorded_with_its_kind(
     error: Exception,
     kind: ErrorKind,
 ) -> None:
-    _add_watch_news(session, Market.KR, "005930", "삼성전자")
+    _ready_market(session, Market.KR, "005930", "삼성전자")
     notifier = _register_writer(monkeypatch, context.config, _FakeWriter(error=error))
 
     _briefing_scheduler(context).run_job("briefing_kr")
 
-    (run,) = _runs(session)
+    # AI가 실패해도 브리핑은 저장되고(건수 1) 작업은 실패로 남는다
+    (run,) = _briefing_runs(session)
     assert (run.status, run.error_kind, run.adapter, run.row_count) == (
         RunStatus.FAILED,
         kind,
         "gemini",
-        0,
+        1,
     )
     # 둘째 줄에 어댑터가 만든 원인이 남아 화면에서 왜 실패했는지 볼 수 있다
     assert run.error_message == f"실패한 대상: gemini\nAI 요약 실패: {error.cause}"
     assert session.scalars(select(NewsSummary)).all() == []
-    # 형식 변경일 때만 알린다. 그때는 원본 응답도 이력에 남는다
+    assert session.scalars(select(MarketBriefing.ai_text)).all() == [None]
+    # 수치만으로 두 메시지를 보낸다
+    market_message, watch_message = notifier.sent[:2]
+    assert market_message.title.startswith("🇰🇷 국장 브리핑")
+    assert "AI 요약 없음" in _lines(market_message)
+    assert [section.heading for section in watch_message.sections] == ["📈 등락 (등락률 · 종가)"]
+    # 형식 변경일 때만 따로 알린다. 그때는 원본 응답도 이력에 남는다
     if kind == ErrorKind.FORMAT_CHANGED:
-        (message,) = notifier.sent
-        lines = [line for section in message.sections for line in section.lines]
-        text = "\n".join([message.title, *lines])
-        assert "gemini" in text and "국장 뉴스 요약" in text and "본문 모양이 다름" in text
+        message = notifier.sent[2]
+        text = "\n".join([message.title, *_lines(message)])
+        assert "gemini" in text and "국장 브리핑" in text and "본문 모양이 다름" in text
         assert run.raw_response == "원본"
     else:
-        assert notifier.sent == []
+        assert len(notifier.sent) == 2
         assert run.raw_response is None
 
 
-def test_briefing_job_reply_without_stocks_is_format_changed(
+def test_briefing_job_reply_without_briefing_is_format_changed(
     monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
 ) -> None:
-    _add_watch_news(session, Market.US, "AAPL", "Apple Inc.")
+    _ready_market(session, Market.US, "AAPL", "Apple Inc.")
     notifier = _register_writer(monkeypatch, context.config, _FakeWriter('{"items": []}'))
 
     _briefing_scheduler(context).run_job("briefing_us")
 
-    (run,) = _runs(session)
+    (run,) = _briefing_runs(session)
     assert (run.status, run.error_kind, run.raw_response) == (
         RunStatus.FAILED,
         ErrorKind.FORMAT_CHANGED,
         '{"items": []}',
     )
-    assert len(notifier.sent) == 1
+    # 수치만 실은 두 메시지와 형식 변경 알림
+    assert [message.title.split(" · ")[0] for message in notifier.sent] == [
+        "🇺🇸 미장 브리핑",
+        "🇺🇸 미장 관심종목",
+        "⚠️ 형식 변경",
+    ]
 
 
-def test_briefing_job_failed_run_keeps_news_for_next_run(
+def test_briefing_job_ai_failed_run_keeps_news_and_does_not_resend(
     monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
 ) -> None:
-    # 실패한 실행은 기준 시각을 옮기지 않는다. 다음 실행이 같은 뉴스를 다시 보낸다
-    _add_watch_news(session, Market.KR, "005930", "삼성전자")
+    # AI가 실패한 실행은 기준 시각을 옮기지 않는다. 다음 실행이 같은 뉴스를 다시 보낸다
+    _ready_market(session, Market.KR, "005930", "삼성전자")
     writer = _FakeWriter(error=TemporaryError("gemini", "write", "시간 초과"))
-    _register_writer(monkeypatch, context.config, writer)
+    notifier = _register_writer(monkeypatch, context.config, writer)
     scheduler = _briefing_scheduler(context)
     scheduler.run_job("briefing_kr")
     writer.error = None
-    stocks = [{"code": "005930", "summary": "요약이다.", "sentiment": "neutral"}]
-    writer.reply = json.dumps({"stocks": stocks}, ensure_ascii=False)
+    writer.reply = _reply({"code": "005930", "summary": "요약이다.", "sentiment": "neutral"})
     scheduler.run_job("briefing_kr")
-    scheduler.run_job("briefing_kr")  # 성공한 뒤에는 새 뉴스가 없어 부르지 않는다
+    scheduler.run_job("briefing_kr")  # AI 문장이 저장된 뒤에는 같은 날 다시 만들어도 부르지 않는다
 
-    assert len(writer.prompts) == 2 and writer.prompts[0] == writer.prompts[1]
-    assert [(run.status, run.row_count) for run in _runs(session)] == [
-        (RunStatus.FAILED, 0),
-        (RunStatus.SUCCESS, 1),
-        (RunStatus.SUCCESS, 0),
+    assert len(writer.prompts) == 2 and len(set(writer.prompts)) == 1
+    assert [(run.status, run.row_count, run.adapter) for run in _briefing_runs(session)] == [
+        (RunStatus.FAILED, 1, "gemini"),
+        (RunStatus.SUCCESS, 2, "gemini"),
+        (RunStatus.SUCCESS, 1, None),
     ]
+    # 메시지는 AI가 실패한 첫 실행에서 수치만으로 갔고, 다시 실행해도 가지 않는다
+    assert len(notifier.sent) == 2
+    assert "AI 요약 없음" in _lines(notifier.sent[0])
+    assert session.scalars(select(MarketBriefing.ai_text)).all() == ["시장 문장이다."]
 
 
 def test_slow_briefing_does_not_block_other_jobs(
     monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
 ) -> None:
     # AI 호출은 최대 180초다. 그동안 잠금은 그 작업에만 걸리고 DB 세션은 열려 있지 않다
-    _add_watch_news(session, Market.KR, "005930", "삼성전자")
+    _ready_market(session, Market.KR, "005930", "삼성전자")
     started, release = threading.Event(), threading.Event()
 
     class _SlowWriter(_FakeWriter):
         def write(self, prompt: str, *, system: str | None = None, schema: object = None) -> str:
             started.set()
             release.wait(timeout=5)
-            return '{"stocks": []}'
+            return _reply()
 
     _register_writer(monkeypatch, context.config, _SlowWriter())
     jobs = [job for job in JOBS if job.name in ("briefing_kr", "cleanup")]
@@ -1031,7 +1487,7 @@ def test_slow_briefing_does_not_block_other_jobs(
     finally:
         release.set()
         thread.join(timeout=5)
-    assert [(run.job, run.status) for run in _runs(session)] == [
+    assert [(run.job, run.status) for run in _runs(session) if run.job != "collect_kr"] == [
         ("briefing_kr", RunStatus.SUCCESS),
         ("cleanup", RunStatus.SUCCESS),
     ]
@@ -1040,20 +1496,251 @@ def test_slow_briefing_does_not_block_other_jobs(
 def test_start_makes_up_missed_news_and_briefing_runs(
     monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
 ) -> None:
-    # 등록된 어댑터가 없어 외부를 부르지 않는다. 처음 시작하면 세 작업이 한 번씩 실행된다
+    # 등록된 어댑터가 없어 외부를 부르지 않는다. 처음 시작하면 세 작업이 한 번씩 실행된다.
+    # 두 시장의 수집은 끝나 있어 브리핑이 수집을 실행하지 않는다
+    _ready_market(session, Market.KR, "005930", "삼성전자")
+    _ready_market(session, Market.US, "AAPL", "Apple Inc.")
     monkeypatch.setattr(routing, "ADAPTER_FACTORIES", [])
     routing.register_adapters(context.config)
     names = ("news", "briefing_kr", "briefing_us")
     scheduler = Scheduler(context, [job for job in JOBS if job.name in names])
     assert scheduler.missed_jobs(dt.datetime.now(dt.UTC)) == list(names)
     scheduler.start(dt.datetime.now(dt.UTC))
+    made = [(name, RunStatus.SUCCESS) for name in sorted(names)]
     try:
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and len(_done_runs(session)) < 3:
+        while time.monotonic() < deadline and len(_made_up_runs(session)) < 3:
             time.sleep(0.05)
     finally:
         scheduler.shutdown(wait_seconds=5)
-    assert sorted(_done_runs(session)) == [(name, RunStatus.SUCCESS) for name in sorted(names)]
+    assert sorted(_made_up_runs(session)) == made
+    assert sorted(session.scalars(select(MarketBriefing.market))) == ["KR", "US"]
+
+
+def _made_up_runs(session: Session) -> list[tuple[str, str]]:
+    """끝난 실행 가운데 준비해 둔 수집 이력이 아닌 것."""
+    return [run for run in _done_runs(session) if not run[0].startswith("collect_")]
+
+
+# --- 수집을 기다리거나 실행하기 ---
+
+
+class _FakeTime:
+    """기다림을 흉내 내는 가짜 시계. `sleep`은 잠들지 않고 시계만 앞으로 돌린다.
+
+    `on_sleep`을 주면 잠들 때마다 부른다(그 사이에 일어나는 일을 꾸민다).
+    """
+
+    def __init__(self, on_sleep: Callable[[], None] | None = None) -> None:
+        self.now = 1000.0
+        self.slept: list[float] = []
+        self.on_sleep = on_sleep
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+        if self.on_sleep is not None:
+            self.on_sleep()
+
+
+def _collect_scheduler(
+    context: JobContext, collect: Callable[[JobContext], JobResult], fake: _FakeTime
+) -> Scheduler:
+    job = Job("collect_kr", "국내 수집", collect, DAILY_4AM)
+    return Scheduler(context, [job], sleep=fake.sleep, clock=fake.clock)
+
+
+def test_wait_or_run_runs_idle_job_once_with_history(context: JobContext, session: Session) -> None:
+    fake = _FakeTime()
+    scheduler = _collect_scheduler(context, lambda _: JobResult(row_count=7), fake)
+
+    assert scheduler.wait_or_run("collect_kr") is True
+
+    # 작업 실행 틀을 거쳐 이력이 남고 잠금이 풀린다. 기다리지 않는다
+    (run,) = _runs(session)
+    assert (run.job, run.status, run.row_count) == ("collect_kr", RunStatus.SUCCESS, 7)
+    assert scheduler.running_jobs() == [] and fake.slept == []
+
+
+def test_wait_or_run_waits_for_running_job_without_running_again(
+    context: JobContext, session: Session
+) -> None:
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def slow(_: JobContext) -> JobResult:
+        started.set()
+        release.wait(timeout=5)
+        return JobResult()
+
+    def run_slow() -> None:
+        scheduler.run_job("collect_kr")
+        finished.set()
+
+    def let_it_finish() -> None:
+        # 세 번째로 잠든 사이에 돌던 수집이 끝난다
+        if len(fake.slept) == 3:
+            release.set()
+            assert finished.wait(timeout=5)
+
+    fake = _FakeTime(let_it_finish)
+    scheduler = _collect_scheduler(context, slow, fake)
+    thread = threading.Thread(target=run_slow)
+    thread.start()
+    try:
+        assert started.wait(timeout=5)
+        assert scheduler.wait_or_run("collect_kr") is False
+    finally:
+        release.set()
+        thread.join(timeout=5)
+
+    # 끝나기를 기다렸을 뿐 다시 실행하지 않는다. 실제로 잠들지 않고 주입받은 `sleep`만 부른다
+    assert fake.slept == [5, 5, 5]
+    assert [(run.job, run.status) for run in _runs(session)] == [("collect_kr", RunStatus.SUCCESS)]
+
+
+def test_wait_or_run_gives_up_after_30_minutes(context: JobContext, session: Session) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    def slow(_: JobContext) -> JobResult:
+        started.set()
+        release.wait(timeout=5)
+        return JobResult()
+
+    fake = _FakeTime()
+    scheduler = _collect_scheduler(context, slow, fake)
+    thread = threading.Thread(target=scheduler.run_job, args=("collect_kr",))
+    thread.start()
+    try:
+        assert started.wait(timeout=5)
+        # 기다려서 끝난 것(거짓)과 구별되게 `None`을 돌려준다
+        assert scheduler.wait_or_run("collect_kr") is None
+        # 30분(5초씩 360번)을 기다리고 그만둔다. 수집은 여전히 돌고 있다
+        assert (len(fake.slept), sum(fake.slept)) == (360, 1800)
+        assert scheduler.running_jobs() == ["collect_kr"]
+    finally:
+        release.set()
+        thread.join(timeout=5)
+    assert len(_runs(session)) == 1
+
+
+def test_job_with_collects_waits_30_minutes_in_total(context: JobContext, session: Session) -> None:
+    started, release = threading.Event(), threading.Event()
+    seen: list[bool | None] = []
+
+    def slow(_: JobContext) -> JobResult:
+        started.set()
+        release.wait(timeout=5)
+        return JobResult()
+
+    def needs_collect(_: JobContext, collect: Callable[[], bool | None]) -> JobResult:
+        # 기다리다 그만둔 뒤에 한 번 더 불러도 다시 30분을 기다리지 않는다
+        seen.extend((collect(), collect()))
+        return JobResult()
+
+    fake = _FakeTime()
+    jobs = [
+        Job("collect_kr", "국내 수집", slow, DAILY_4AM),
+        Job("needs", "수집이 필요한 작업", needs_collect, DAILY_4AM, collects="collect_kr"),
+    ]
+    scheduler = Scheduler(context, jobs, sleep=fake.sleep, clock=fake.clock)
+    thread = threading.Thread(target=scheduler.run_job, args=("collect_kr",))
+    thread.start()
+    try:
+        assert started.wait(timeout=5)
+        scheduler.run_job("needs")
+        assert seen == [None, None]
+        assert sum(fake.slept) == 1800
+    finally:
+        release.set()
+        thread.join(timeout=5)
+
+
+def test_briefing_job_gives_up_waiting_once_and_fails_with_collect_target(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, session: Session
+) -> None:
+    monkeypatch.setattr(routing, "ADAPTER_FACTORIES", [])
+    routing.register_adapters(context.config)
+    started, release = threading.Event(), threading.Event()
+
+    def slow(_: JobContext) -> JobResult:
+        started.set()
+        release.wait(timeout=5)
+        return JobResult()
+
+    fake = _FakeTime()
+    jobs = [
+        Job("collect_kr", "국내 수집", slow, DAILY_4AM),
+        next(job for job in JOBS if job.name == "briefing_kr"),
+    ]
+    scheduler = Scheduler(context, jobs, sleep=fake.sleep, clock=fake.clock)
+    thread = threading.Thread(target=scheduler.run_job, args=("collect_kr",))
+    thread.start()
+    try:
+        assert started.wait(timeout=5)
+        scheduler.run_job("briefing_kr")
+        # 30분을 기다려 포기한 뒤에는 다시 기다리지 않는다(60분이 되지 않는다)
+        assert sum(fake.slept) == 1800
+    finally:
+        release.set()
+        thread.join(timeout=5)
+    runs = {run.job: run for run in _runs(session)}
+    assert (runs["briefing_kr"].status, runs["briefing_kr"].error_message) == (
+        RunStatus.FAILED,
+        "실패한 대상: KR:collect",
+    )
+
+
+def test_wait_or_run_stops_waiting_on_shutdown(context: JobContext, session: Session) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    def slow(_: JobContext) -> JobResult:
+        started.set()
+        release.wait(timeout=5)
+        return JobResult()
+
+    # 두 번째로 잠든 사이에 종료가 시작된다
+    fake = _FakeTime(lambda: scheduler.shutdown(wait_seconds=0) if len(fake.slept) == 2 else None)
+    scheduler = _collect_scheduler(context, slow, fake)
+    thread = threading.Thread(target=scheduler.run_job, args=("collect_kr",))
+    thread.start()
+    try:
+        assert started.wait(timeout=5)
+        assert scheduler.wait_or_run("collect_kr") is None
+        assert fake.slept == [5, 5]
+    finally:
+        release.set()
+        thread.join(timeout=5)
+
+    # 종료를 시작한 뒤에는 수집을 실행하지도 않는다
+    assert scheduler.wait_or_run("collect_kr") is None
+    assert len(_runs(session)) == 1
+
+
+def test_job_with_collects_gets_collect_function(context: JobContext, session: Session) -> None:
+    seen: list[object] = []
+
+    def needs_collect(_: JobContext, collect: Callable[[], bool | None]) -> JobResult:
+        # 수집 작업을 한 번 실행하고, 그동안 이 작업의 잠금은 그대로다
+        seen.append(collect())
+        seen.append(scheduler.running_jobs())
+        return JobResult(row_count=1)
+
+    jobs = [
+        Job("collect_kr", "국내 수집", lambda _: JobResult(row_count=7), DAILY_4AM),
+        Job("needs", "수집이 필요한 작업", needs_collect, DAILY_4AM, collects="collect_kr"),
+    ]
+    scheduler = Scheduler(context, jobs)
+
+    scheduler.run_now("needs")  # 즉시 실행으로 불러도 `collect`를 받는다
+
+    assert seen == [True, ["needs"]]
+    assert sorted((run.job, run.status, run.row_count) for run in _runs(session)) == [
+        ("collect_kr", RunStatus.SUCCESS, 7),
+        ("needs", RunStatus.SUCCESS, 1),
+    ]
 
 
 # --- 뉴스 정리 ---

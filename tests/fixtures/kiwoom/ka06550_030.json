@@ -1,0 +1,71 @@
+{
+ "note": "2026-12-31 실제 응답(조선, 20일, 1쪽)에서 6행 가운데 3행만 남겼다",
+ "api_id": "ka06550",
+ "path": "/api/dostk/thme",
+ "request_body": {
+  "date_tp": "20",
+  "thema_grp_cd": "030",
+  "stex_tp": "1"
+ },
+ "http_status": 200,
+ "response_headers": {
+  "cont-yn": "N",
+  "next-key": ""
+ },
+ "response_body": {
+  "flu_rt": "+0.08",
+  "dt_prft_rt": "+5.74",
+  "result_list": [
+   {
+    "stk_cd": "042660",
+    "stk_nm": "한화오션",
+    "cur_prc": "+53000",
+    "flu_sig": "2",
+    "pred_pre": "+400",
+    "flu_rt": "+0.76",
+    "acc_trde_qty": "470741",
+    "trde_prica": "24817",
+    "sel_bid": "+53000",
+    "sel_req": "5023",
+    "buy_bid": "+52900",
+    "buy_req": "57",
+    "dt_prft_rt_n": "+8.83",
+    "mac": "162399"
+   },
+   {
+    "stk_cd": "010140",
+    "stk_nm": "삼성중공업",
+    "cur_prc": "+15910",
+    "flu_sig": "2",
+    "pred_pre": "+40",
+    "flu_rt": "+0.25",
+    "acc_trde_qty": "1596498",
+    "trde_prica": "25363",
+    "sel_bid": "+15910",
+    "sel_req": "44",
+    "buy_bid": "+15900",
+    "buy_req": "4190",
+    "dt_prft_rt_n": "-2.81",
+    "mac": "135877"
+   },
+   {
+    "stk_cd": "329180",
+    "stk_nm": "HD현대중공업",
+    "cur_prc": "-282000",
+    "flu_sig": "5",
+    "pred_pre": "-1000",
+    "flu_rt": "-0.35",
+    "acc_trde_qty": "162990",
+    "trde_prica": "45840",
+    "sel_bid": "-282000",
+    "sel_req": "521",
+    "buy_bid": "-281500",
+    "buy_req": "416",
+    "dt_prft_rt_n": "+8.05",
+    "mac": "295991"
+   }
+  ],
+  "return_code": 0,
+  "return_msg": "정상적으로 처리되었습니다"
+ }
+}

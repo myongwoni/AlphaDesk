@@ -1,0 +1,56 @@
+{
+ "note": "2026-12-31 실제 응답(OLED, 20일, 4쪽 가운데 마지막 쪽)에서 18행 가운데 2행만 남겼다",
+ "api_id": "ka06550",
+ "path": "/api/dostk/thme",
+ "request_body": {
+  "date_tp": "20",
+  "thema_grp_cd": "009",
+  "stex_tp": "1"
+ },
+ "request_next_key": "0090020000060",
+ "http_status": 200,
+ "response_headers": {
+  "cont-yn": "N",
+  "next-key": ""
+ },
+ "response_body": {
+  "flu_rt": "+2.04",
+  "dt_prft_rt": "+5.17",
+  "result_list": [
+   {
+    "stk_cd": "110990",
+    "stk_nm": "디아이티",
+    "cur_prc": "-13290",
+    "flu_sig": "5",
+    "pred_pre": "-10",
+    "flu_rt": "-0.08",
+    "acc_trde_qty": "20531",
+    "trde_prica": "271",
+    "sel_bid": "13300",
+    "sel_req": "5",
+    "buy_bid": "-13280",
+    "buy_req": "2",
+    "dt_prft_rt_n": "+1.14",
+    "mac": "2512"
+   },
+   {
+    "stk_cd": "171090",
+    "stk_nm": "선익시스템",
+    "cur_prc": "-73000",
+    "flu_sig": "5",
+    "pred_pre": "-2600",
+    "flu_rt": "-3.44",
+    "acc_trde_qty": "48790",
+    "trde_prica": "3573",
+    "sel_bid": "-72900",
+    "sel_req": "3",
+    "buy_bid": "-72800",
+    "buy_req": "158",
+    "dt_prft_rt_n": "-9.99",
+    "mac": "7393"
+   }
+  ],
+  "return_code": 0,
+  "return_msg": "정상적으로 처리되었습니다"
+ }
+}

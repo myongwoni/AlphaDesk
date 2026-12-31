@@ -1,0 +1,9 @@
+{# 관리 화면의 탭. 관리 템플릿이 page-head 안에 include하고, 라우트가 넘긴 tab 값으로 지금 탭을 표시한다. #}
+<nav class="subtabs" aria-label="관리 화면">
+  <a href="/admin/watchlist"{% if tab == "watchlist" %} class="active"{% endif %}>관심종목</a>
+  <a href="/admin/sectors"{% if tab == "sectors" %} class="active"{% endif %}>섹터 그룹</a>
+  <a href="/admin/settings"{% if tab == "settings" %} class="active"{% endif %}>기준</a>
+  <a href="/admin/events"{% if tab == "events" %} class="active"{% endif %}>이벤트</a>
+  <a href="/admin/collect"{% if tab == "collect" %} class="active"{% endif %}>수집 상태</a>
+  <a href="/admin/alerts"{% if tab == "alerts" %} class="active"{% endif %}>알림</a>
+</nav>

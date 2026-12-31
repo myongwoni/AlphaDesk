@@ -185,6 +185,8 @@ table.data { width: 100%; border-collapse: collapse; white-space: nowrap; }
 .data tr.hl td.big { font-weight: 700; }
 .data .sub { color: var(--muted); font-size: 12px; margin-left: 6px; }
 .data td.wrap { white-space: normal; min-width: 220px; }
+/* 이름 열(섹터, 테마, 종목). 긴 이름이 좁은 화면에서 숫자 열을 밀지 않게 줄을 바꾼다 */
+.data td.name { white-space: normal; min-width: 96px; max-width: 240px; overflow-wrap: anywhere; }
 
 /* ----- 표시 ----- */
 .badge {

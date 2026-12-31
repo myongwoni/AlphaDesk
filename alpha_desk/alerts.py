@@ -6,7 +6,7 @@
 
 import datetime as dt
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import cast
@@ -18,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from alpha_desk import messages, queries, routing, settings
-from alpha_desk.collectors import FormatChange, JobContext
+from alpha_desk.collectors import FormatChange, JobContext, JobResult
 from alpha_desk.domain import AdapterError, AlertKind, ErrorKind, Market, Message, SymbolKind
 from alpha_desk.models import AlertLog, Disclosure, Symbol
 from alpha_desk.ports import Adapter, Notifier
@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 KIND_LABELS = {
     AlertKind.DISCLOSURE: "공시",
     AlertKind.MOVE: "급등락",
+    AlertKind.BRIEFING: "브리핑",
     AlertKind.FORMAT_CHANGED: "형식 변경",
 }
 FAILURE_PREFIX = "알림 실패: "
@@ -79,16 +80,33 @@ def _dispatch(
     build: Callable[[list[str]], list[Batch]],
     now: dt.datetime,
 ) -> tuple[str, ...]:
-    """채널마다 기록에 없는 키만 추려 메시지를 만들어 보내고 기록한다. 실패 문구를 돌려준다.
+    """`_failed_channels`로 보내고, 수집 이력에 덧붙일 실패 문구를 돌려준다."""
+    return _failure_notes(kind, _failed_channels(context, channels, kind, keys, build, now))
+
+
+def _failure_notes(kind: AlertKind, channels: Sequence[str]) -> tuple[str, ...]:
+    """보내지 못한 채널마다 `알림 실패: telegram(공시)` 한 줄."""
+    return tuple(f"{FAILURE_PREFIX}{name}({KIND_LABELS[kind]})" for name in channels)
+
+
+def _failed_channels(
+    context: JobContext,
+    channels: Sequence[Adapter],
+    kind: AlertKind,
+    keys: Sequence[str],
+    build: Callable[[list[str]], list[Batch]],
+    now: dt.datetime,
+) -> list[str]:
+    """채널마다 기록에 없는 키만 추려 메시지를 만들어 보내고 기록한다. 실패한 채널 이름을 돌려준다.
 
     `build`는 남은 키(받은 순서)로 보낼 메시지와 그 메시지의 키들을 만든다.
     한 채널이 실패하면 그 채널의 남은 메시지는 보내지 않고 다음 채널로 넘어간다. 실패한 메시지는
     기록하지 않아 다음 실행에서 다시 보낸다. 발송이 오래 걸릴 수 있어(한도 초과 뒤 기다림)
     보내는 동안에는 세션을 열어 두지 않는다.
     """
-    notes: list[str] = []
+    failed: list[str] = []
     if not keys:
-        return ()
+        return failed
     for channel in channels:
         with context.session_factory() as session:
             remaining = _unsent(session, kind, channel.name, keys)
@@ -103,7 +121,7 @@ def _dispatch(
             logger.warning(
                 "%s 알림: %s로 보내지 못했습니다(%s)", KIND_LABELS[kind], channel.name, exc
             )
-            notes.append(f"{FAILURE_PREFIX}{channel.name}({KIND_LABELS[kind]})")
+            failed.append(channel.name)
         except SQLAlchemyError as exc:
             # 보냈지만 기록하지 못했다. 다음 실행에서 다시 보내게 되므로 실패로 알리고,
             # 다른 채널은 막지 않는다. 오류 문구에는 SQL의 값(제목)이 들어 있어 종류만 적는다
@@ -113,8 +131,8 @@ def _dispatch(
                 channel.name,
                 type(exc).__name__,
             )
-            notes.append(f"{FAILURE_PREFIX}{channel.name}({KIND_LABELS[kind]})")
-    return tuple(notes)
+            failed.append(channel.name)
+    return failed
 
 
 def _record(
@@ -328,6 +346,36 @@ def send_format_changes(
         ]
 
     return _dispatch(context, channels, AlertKind.FORMAT_CHANGED, list(by_key), build, now)
+
+
+# --- 증시 브리핑 ---
+
+
+def send_briefing(
+    context: JobContext,
+    market: Market,
+    day: dt.date,
+    parts: Mapping[str, Message],
+    now: dt.datetime,
+) -> JobResult:
+    """그 날짜의 브리핑 메시지들을 받은 순서로 보낸다. `parts`는 메시지 구분별 메시지다.
+
+    키는 `KR:2026-12-30:market`처럼 시장, 브리핑 날짜, 메시지 구분이고, 채널마다 그 채널에 보낸
+    적이 없는 메시지만 보낸다. 다른 알림과 달리 발송 실패가 작업 실패다. 실패한 채널의 이름을
+    실패 대상으로 돌려주어, 다시 실행하면 가지 않은 채널과 메시지에만 간다. 설정된 채널이 없으면
+    아무것도 하지 않는다.
+    """
+    channels = routing.notifiers()
+    if not channels:
+        return JobResult()
+    by_key = {f"{market}:{day:%Y-%m-%d}:{part}": message for part, message in parts.items()}
+
+    def build(keys: list[str]) -> list[Batch]:
+        return [(by_key[key], [key]) for key in keys]
+
+    kind = AlertKind.BRIEFING
+    failed = _failed_channels(context, channels, kind, list(by_key), build, now)
+    return JobResult(failed_targets=tuple(failed), notes=_failure_notes(kind, failed))
 
 
 # --- 시험 발송 ---

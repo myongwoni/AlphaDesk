@@ -1,0 +1,56 @@
+{
+ "note": "2026-12-31 실제 응답(OLED, 20일, 4쪽 가운데 2쪽)에서 20행 가운데 2행만 남겼다",
+ "api_id": "ka06550",
+ "path": "/api/dostk/thme",
+ "request_body": {
+  "date_tp": "20",
+  "thema_grp_cd": "009",
+  "stex_tp": "1"
+ },
+ "request_next_key": "0090020000020",
+ "http_status": 200,
+ "response_headers": {
+  "cont-yn": "Y",
+  "next-key": "0090020000040"
+ },
+ "response_body": {
+  "flu_rt": "+2.04",
+  "dt_prft_rt": "+5.17",
+  "result_list": [
+   {
+    "stk_cd": "051910",
+    "stk_nm": "LG화학",
+    "cur_prc": "+287500",
+    "flu_sig": "2",
+    "pred_pre": "+8000",
+    "flu_rt": "+2.86",
+    "acc_trde_qty": "289510",
+    "trde_prica": "83714",
+    "sel_bid": "+287500",
+    "sel_req": "7",
+    "buy_bid": "+286500",
+    "buy_req": "51",
+    "dt_prft_rt_n": "+27.21",
+    "mac": "202953"
+   },
+   {
+    "stk_cd": "049120",
+    "stk_nm": "파인디앤씨",
+    "cur_prc": "+2030",
+    "flu_sig": "2",
+    "pred_pre": "+25",
+    "flu_rt": "+1.25",
+    "acc_trde_qty": "3306",
+    "trde_prica": "7",
+    "sel_bid": "+2175",
+    "sel_req": "118",
+    "buy_bid": "+2035",
+    "buy_req": "32",
+    "dt_prft_rt_n": "+2.58",
+    "mac": "298"
+   }
+  ],
+  "return_code": 0,
+  "return_msg": "정상적으로 처리되었습니다"
+ }
+}

@@ -13,6 +13,7 @@ from alpha_desk.collectors import (
     JobResult,
     merge_results,
     prices,
+    trailing_return,
     years_before,
 )
 from alpha_desk.config import Config
@@ -27,10 +28,18 @@ from alpha_desk.domain import (
     Market,
     NotSupportedError,
     RunStatus,
+    SectorGroupKind,
     SymbolKind,
     TemporaryError,
 )
-from alpha_desk.models import CollectRun, PriceDaily, Symbol, SymbolCode
+from alpha_desk.models import (
+    CollectRun,
+    PriceDaily,
+    SectorGroup,
+    SectorMember,
+    Symbol,
+    SymbolCode,
+)
 from alpha_desk.scheduler import KST, Scheduler
 
 TODAY = dt.date(2026, 12, 24)
@@ -540,6 +549,71 @@ def test_collect_targets_indexes_and_active_watch_symbols_of_the_market(
     assert _symbol(session, index_id).price_source == "kiwoom"
 
 
+def _add_group(
+    session: Session,
+    market: Market,
+    kind: SectorGroupKind,
+    name: str,
+    member_ids: list[int],
+    etf_symbol_id: int | None = None,
+    is_active: bool = True,
+) -> None:
+    group = SectorGroup(
+        market=market, kind=kind, name=name, etf_symbol_id=etf_symbol_id, is_active=is_active
+    )
+    session.add(group)
+    session.flush()
+    session.add_all(SectorMember(group_id=group.id, symbol_id=member) for member in member_ids)
+    session.commit()
+
+
+def test_collect_targets_etf_and_members_of_active_etf_and_custom_groups(
+    monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
+) -> None:
+    codes = ["SOXX", "NVDA", "AVGO", "LMT", "XLE", "XOM", "OFF", "TSLA", "IDLE"]
+    yahoo = FakeSource("yahoo", {code: _bars(10) for code in codes})
+    _register(monkeypatch, config, yahoo)
+    ids = {code: _add_symbol(session, Market.US, code, is_watch=False) for code in codes[:6]}
+    ids["OFF"] = _add_symbol(session, Market.US, "OFF", is_watch=False, is_active=False)
+    ids["TSLA"] = _add_symbol(session, Market.US, "TSLA")  # 관심종목이면서 구성 종목이다
+    _add_symbol(session, Market.US, "IDLE", is_watch=False)  # 어느 그룹에도 없다
+    members = [ids["NVDA"], ids["AVGO"], ids["OFF"], ids["TSLA"]]
+    _add_group(session, Market.US, SectorGroupKind.ETF, "반도체", members, ids["SOXX"])
+    # 두 그룹에 걸친 종목(NVDA)도 한 번만 받는다
+    _add_group(session, Market.US, SectorGroupKind.CUSTOM, "내 묶음", [ids["LMT"], ids["NVDA"]])
+    _add_group(
+        session, Market.US, SectorGroupKind.ETF, "에너지", [ids["XOM"]], ids["XLE"], is_active=False
+    )
+
+    result = prices.collect(context, Market.US, TODAY)
+
+    assert [call[0] for call in yahoo.calls] == ["SOXX", "NVDA", "AVGO", "LMT", "TSLA"]
+    assert result == JobResult(row_count=50, adapters=("yahoo",))
+    assert _symbol(session, ids["SOXX"]).price_source == "yahoo"
+    assert _symbol(session, ids["NVDA"]).is_watch is False  # 관심종목으로 바뀌지 않는다
+    assert _stored(session, ids["XLE"]) == [] and _stored(session, ids["OFF"]) == []
+
+
+def test_collect_skips_members_of_theme_groups_and_other_markets(
+    monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
+) -> None:
+    kiwoom = FakeSource("kiwoom", {"005930": _bars(10), "0015G0": _bars(10), "000660": _bars(10)})
+    _register(monkeypatch, config, kiwoom)
+    themed = _add_symbol(session, Market.KR, "0015G0", is_watch=False)  # 자동 등록된 종목
+    both = _add_symbol(session, Market.KR, "005930", is_watch=False)  # 테마와 사용자 정의 그룹
+    us_member = _add_symbol(session, Market.US, "NVDA", is_watch=False)
+    _add_group(session, Market.KR, SectorGroupKind.THEME, "조선", [themed, both])
+    _add_group(session, Market.KR, SectorGroupKind.INDUSTRY, "전기전자", [themed])
+    _add_group(session, Market.KR, SectorGroupKind.CUSTOM, "내 묶음", [both])
+    _add_group(session, Market.US, SectorGroupKind.CUSTOM, "미장 묶음", [us_member])
+
+    result = prices.collect(context, Market.KR, TODAY)
+
+    assert [call[0] for call in kiwoom.calls] == ["005930"]
+    assert result == JobResult(row_count=10, adapters=("kiwoom",))
+    assert _stored(session, themed) == []
+
+
 def test_collect_without_available_adapter_skips_the_symbol(
     monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
 ) -> None:
@@ -883,6 +957,31 @@ def test_years_before_leap_day() -> None:
     assert years_before(dt.date(2026, 12, 24), 5) == dt.date(2021, 12, 24)
 
 
+def test_trailing_return_uses_close_days_before_last() -> None:
+    closes = [100.0 + index for index in range(30)]  # 마지막이 129, 20개 앞이 109
+    assert trailing_return(closes, 20) == pytest.approx((129 / 109 - 1) * 100)
+    # 정확히 `days + 1`개면 처음 값이 기준이다
+    assert trailing_return([100.0, 105.0, 110.0], 2) == pytest.approx(10.0)
+    assert trailing_return([200.0, 150.0], 1) == pytest.approx(-25.0)
+    assert trailing_return((50.0, 50.0), 1) == 0.0
+
+
+def test_trailing_return_without_enough_closes_is_none() -> None:
+    assert trailing_return([100.0, 105.0], 2) is None  # `days`개뿐이다
+    assert trailing_return([100.0] * 20, 20) is None
+    assert trailing_return([100.0], 1) is None
+    assert trailing_return([], 20) is None
+    assert trailing_return([100.0, 105.0], 0) is None  # 기간은 1일 이상이다
+
+
+def test_trailing_return_with_non_positive_base_is_none() -> None:
+    assert trailing_return([0.0, 105.0], 1) is None
+    assert trailing_return([-1.0, 105.0], 1) is None
+    # 기준이 아닌 종가가 0이어도 계산한다
+    assert trailing_return([100.0, 0.0, 110.0], 2) == pytest.approx(10.0)
+    assert trailing_return([100.0, 0.0], 1) == pytest.approx(-100.0)
+
+
 def test_collect_us_job_success_after_format_changed_switch_records_the_trace(
     monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
 ) -> None:
@@ -899,8 +998,9 @@ def test_collect_us_job_success_after_format_changed_switch_records_the_trace(
 
     run = session.scalars(select(CollectRun)).one()
     assert (run.status, run.row_count, run.adapter) == (RunStatus.SUCCESS, 10, "kiwoom, yahoo")
+    # 실패한 대상은 없다. 이 DB에는 기준 지수가 없어 주도 섹터를 판정하지 않았다는 문구만 남는다
     assert (run.error_kind, run.raw_response, run.error_message) == (
         ErrorKind.FORMAT_CHANGED,
         "원본",
-        None,
+        "판정 안 함: US (지수 일봉 없음)",
     )

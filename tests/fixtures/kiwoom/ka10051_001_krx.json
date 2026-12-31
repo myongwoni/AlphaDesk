@@ -1,0 +1,87 @@
+{
+ "api_id": "ka10051",
+ "path": "/api/dostk/sect",
+ "request_body": {
+  "mrkt_tp": "0",
+  "amt_qty_tp": "0",
+  "stex_tp": "1",
+  "base_dt": "20261230"
+ },
+ "http_status": 200,
+ "response_headers": {
+  "cont-yn": "N",
+  "next-key": ""
+ },
+ "response_body": {
+  "inds_netprps": [
+   {
+    "inds_cd": "001",
+    "inds_nm": "종합(KOSPI)",
+    "cur_prc": "-517780",
+    "pre_smbol": "5",
+    "pred_pre": "-6064",
+    "flu_rt": "-116",
+    "trde_qty": "170302",
+    "sc_netprps": "-8250",
+    "insrnc_netprps": "+314",
+    "invtrt_netprps": "-433",
+    "bank_netprps": "-48",
+    "jnsinkm_netprps": "+71",
+    "endw_netprps": "+3337",
+    "etc_corp_netprps": "+225",
+    "ind_netprps": "+11490",
+    "frgnr_netprps": "-2446",
+    "native_trmt_frgnr_netprps": "+15",
+    "natn_netprps": "+0",
+    "samo_fund_netprps": "-4273",
+    "orgn_netprps": "-9283"
+   },
+   {
+    "inds_cd": "002",
+    "inds_nm": "대형주",
+    "cur_prc": "-554360",
+    "pre_smbol": "5",
+    "pred_pre": "-7654",
+    "flu_rt": "-136",
+    "trde_qty": "59412",
+    "sc_netprps": "-7513",
+    "insrnc_netprps": "+255",
+    "invtrt_netprps": "-652",
+    "bank_netprps": "-30",
+    "jnsinkm_netprps": "+65",
+    "endw_netprps": "+2907",
+    "etc_corp_netprps": "+407",
+    "ind_netprps": "+11542",
+    "frgnr_netprps": "-2600",
+    "native_trmt_frgnr_netprps": "+22",
+    "natn_netprps": "+0",
+    "samo_fund_netprps": "-4400",
+    "orgn_netprps": "-9369"
+   },
+   {
+    "inds_cd": "007",
+    "inds_nm": "종이/목재",
+    "cur_prc": "-18880",
+    "pre_smbol": "5",
+    "pred_pre": "-33",
+    "flu_rt": "-17",
+    "trde_qty": "959",
+    "sc_netprps": "+2",
+    "insrnc_netprps": "+0",
+    "invtrt_netprps": "-0",
+    "bank_netprps": "+0",
+    "jnsinkm_netprps": "+0",
+    "endw_netprps": "-0",
+    "etc_corp_netprps": "+0",
+    "ind_netprps": "-2",
+    "frgnr_netprps": "-0",
+    "native_trmt_frgnr_netprps": "-0",
+    "natn_netprps": "+0",
+    "samo_fund_netprps": "+0",
+    "orgn_netprps": "+1"
+   }
+  ],
+  "return_code": 0,
+  "return_msg": "정상적으로 처리되었습니다"
+ }
+}
