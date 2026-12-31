@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% block title %}관리 · 섹터 그룹{% endblock %}
+{# 거른 조건을 POST 뒤에도 잇는 숨은 칸. 시장은 필요한 폼만 따로 둔다. #}
+{% macro filter_fields() %}
+{% if chosen.q %}<input type="hidden" name="q" value="{{ chosen.q }}">{% endif %}
+{% if chosen.kind %}<input type="hidden" name="kind" value="{{ chosen.kind }}">{% endif %}
+{% if chosen.state %}<input type="hidden" name="state" value="{{ chosen.state }}">{% endif %}
+{% endmacro %}
+{% macro error_boxes(found) %}
+{% set field_names = {"market": "시장", "name": "그룹 이름", "codes": "종목 코드"} %}
+{% for field, reason in found.items() %}
+<p class="error-box">{% if field in field_names %}{{ field_names[field] }}: {% endif %}{{ reason }}</p>
+{% endfor %}
+{% endmacro %}
+{% block content %}
+<div class="page-head">
+  <h1>관리</h1>
+  {% include "admin/_tabs.html" %}
+  {% if notice %}<span class="asof">{{ notice }}</span>{% endif %}
+</div>
+
+<div class="grid">
+  {% if edit %}
+  {% set target = edit.row.group %}
+  {% set is_custom = target.kind == "custom" %}
+  <section class="card col-12" id="edit-group">
+    <h2>{{ "종목 편집" if is_custom else "주도주 후보 편집" }} <span class="badge">{{ markets[target.market] }} · {{ kinds.get(target.kind, target.kind) }}</span> <a class="more" href="/admin/sectors?{{ chosen.query() }}">닫기</a></h2>
+    <form method="post" action="/admin/sectors/{{ target.id }}">
+      {{ filter_fields() }}
+      <div class="form-row">
+        {% if is_custom %}
+        <label class="field">그룹 이름<input type="text" name="name" value="{{ edit.name }}" size="16" maxlength="50"></label>
+        {% else %}
+        {# 대표 ETF 그룹의 이름은 초기 데이터가 정하므로 칸을 두지 않는다 #}
+        <span class="field">그룹<b>{{ target.name }}{% if edit.row.etf_code %} ({{ edit.row.etf_code }}){% endif %}</b></span>
+        {% endif %}
+        <label class="field">종목 코드 (쉼표나 줄바꿈으로 구분, {{ member_max }}개까지)<textarea name="codes" rows="3" cols="48">{{ edit.codes }}</textarea></label>
+        <button class="btn primary" type="submit">저장</button>
+      </div>
+    </form>
+    <p class="note">저장하면 구성을 이 목록으로 바꿉니다. 없는 종목은 기업 목록에서 이름을 찾아 관심종목이 아닌 종목으로 넣고, 하나라도 찾지 못하면 아무것도 저장하지 않습니다. 새 종목의 일봉은 다음 정기 수집에서 받습니다.{% if is_custom %} 구성을 바꾸면 이 그룹의 지난 값을 지우고 다음 수집에서 처음부터 다시 계산하며, 그때까지 순위에서 빠집니다.{% else %} 후보는 주도주를 고르는 대상이고, 그룹의 수익률은 대표 ETF의 일봉으로 계산합니다.{% endif %}</p>
+    {{ error_boxes(edit_errors) }}
+    {% if members %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>종목</th><th>코드</th><th>마지막 일봉</th></tr></thead>
+        <tbody>
+          {% for member in members %}
+          <tr>
+            <td class="name">{{ member.symbol.name }}</td>
+            <td>{{ member.symbol.code }}</td>
+            {% if member.symbol.id in last_dates %}<td>{{ last_dates[member.symbol.id]|date }}</td>{% else %}<td class="flat">일봉 없음</td>{% endif %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="note">구성 종목이 없습니다.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <section class="card col-12" id="group-list">
+    <h2>섹터 그룹 <span class="badge">켜짐 {{ on_count }} · 꺼짐 {{ total - on_count }}</span></h2>
+    <form class="form-row" method="get" action="/admin/sectors" id="group-filter" style="margin-bottom: 10px">
+      <nav class="tabs" aria-label="시장">
+        {% for value, label in markets.items() %}
+        <a href="/admin/sectors?market={{ value }}"{% if value == chosen.market %} class="active"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+      <input type="hidden" name="market" value="{{ chosen.market }}">
+      <label class="field">이름<input type="search" name="q" value="{{ chosen.q }}" placeholder="이름 검색" size="16" maxlength="50"></label>
+      <label class="field">종류
+        <select name="kind">
+          <option value="">전체</option>
+          {% for value, label in kinds.items() %}
+          <option value="{{ value }}"{% if chosen.kind == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">상태
+        <select name="state">
+          <option value="">전체</option>
+          {% for value, label in states.items() %}
+          <option value="{{ value }}"{% if chosen.state == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="btn" type="submit">보기</button>
+    </form>
+    {% if list_error %}<p class="error-box">{{ list_error }}</p>{% endif %}
+    {% if rows %}
+    {# 표 전체가 한 번에 끄기·켜기의 폼이다. 폼을 겹쳐 둘 수 없어 줄의 단추는 표 밖의 이 폼에 묶는다.
+       같은 폼에 두면 Enter(암묵 제출)가 첫 줄의 단추를 누른다. #}
+    <form method="post" id="group-toggle">{{ filter_fields() }}</form>
+    <form method="post" action="/admin/sectors/bulk">
+      <input type="hidden" name="market" value="{{ chosen.market }}">
+      {{ filter_fields() }}
+      <div class="table-wrap">
+        <table class="data" data-sortable>
+          <thead><tr><th><input type="checkbox" data-check-all aria-label="전체 선택"></th><th>종류</th><th>그룹</th><th class="num">구성 종목</th><th>상태</th><th></th></tr></thead>
+          <tbody>
+            {# 그룹 이름은 사용자가 넣거나 외부에서 받은 값이다. 자동 이스케이프에 맡긴다. #}
+            {% for row in rows %}
+            {% set group = row.group %}
+            <tr{% if not group.is_active %} class="flat"{% endif %} data-group="{{ group.id }}">
+              <td><input type="checkbox" name="ids" value="{{ group.id }}" aria-label="{{ group.name }} 고르기"></td>
+              <td data-sort="{{ kinds.get(group.kind, group.kind) }}">{{ kinds.get(group.kind, group.kind) }}</td>
+              <td class="name" data-sort="{{ group.name }}"><a href="/sectors/{{ group.id }}">{{ group.name }}</a>{% if row.etf_code %}<span class="sub">{{ row.etf_code }}</span>{% endif %}</td>
+              <td class="num" data-sort="{{ row.member_count }}">{{ row.member_count }}</td>
+              <td data-sort="{{ 1 if group.is_active else 0 }}">{{ "켜짐" if group.is_active else "꺼짐" }}{% if row.is_leading %} <span class="badge new">주도</span>{% endif %}</td>
+              <td class="num">
+                {% if group.kind in ("etf", "custom") %}<a class="btn small" href="/admin/sectors?{{ chosen.query(edit=group.id|string) }}#edit-group">{{ "종목 편집" if group.kind == "custom" else "후보 편집" }}</a>{% endif %}
+                <button class="btn small" type="submit" form="group-toggle" formaction="/admin/sectors/{{ group.id }}/toggle">{{ "끄기" if group.is_active else "켜기" }}</button>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="form-row" style="margin: 10px 0 0">
+        <button class="btn" type="submit" name="action" value="off">고른 그룹 끄기</button>
+        <button class="btn" type="submit" name="action" value="on">고른 그룹 켜기</button>
+        <span class="note" style="margin: 0">{{ total }}개 중 {{ rows|length }}개 표시</span>
+      </p>
+    </form>
+    {% else %}
+    <p class="note">{% if total %}조건에 맞는 그룹이 없습니다. {{ total }}개 중 0개 표시{% else %}섹터 그룹이 없습니다. 국장 테마는 국내 수집이 한 번 끝나면 생깁니다. <a class="badge" href="/admin/collect">수집 상태 확인</a>{% endif %}</p>
+    {% endif %}
+    <p class="note">끄거나 켠 것은 다음 판정부터 적용되고, 지난 판정은 기준 화면에서 다시 계산해야 바뀝니다. 꺼도 수집은 계속합니다. 테마는 자동으로 받으며 판정에 맞지 않는 것만 끕니다. 열 제목을 누르면 정렬합니다.</p>
+  </section>
+
+  <section class="card col-12" id="create-group">
+    <h2>사용자 정의 그룹 만들기</h2>
+    <form class="form-row" method="post" action="/admin/sectors">
+      <label class="field">시장
+        <select name="market">
+          {% for value, label in markets.items() %}
+          <option value="{{ value }}"{% if form.market == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">그룹 이름<input type="text" name="name" value="{{ form.name }}" placeholder="예: 조방원" size="16" maxlength="50"></label>
+      <label class="field">종목 코드 (쉼표나 줄바꿈으로 구분, {{ member_max }}개까지)<textarea name="codes" rows="2" cols="48" placeholder="000010, 000020, 000040">{{ form.codes }}</textarea></label>
+      <button class="btn primary" type="submit">만들기</button>
+    </form>
+    <p class="note">구성 종목은 관심종목이 아니어도 일봉을 수집합니다. 없는 종목은 기업 목록에서 이름을 찾아 넣고, ETF처럼 기업 목록에 없는 종목은 관심종목으로 먼저 등록합니다. 같은 시장의 다른 그룹과 이름이 같을 수 없으며, 그룹은 지우지 않고 끕니다. 그 시장의 수집이 도는 동안에는 만들기와 구성 편집을 받지 않습니다.</p>
+    {{ error_boxes(errors) }}
+  </section>
+</div>
+{% endblock %}

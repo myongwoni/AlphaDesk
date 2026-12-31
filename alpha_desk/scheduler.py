@@ -98,7 +98,9 @@ class Job:
     label: str
     # `JobContext`를 받는다. 즉시 실행(`run_now`)이 넘기는 인자가 있으면 키워드로 더 받는다
     func: Callable[..., JobResult]
-    schedule: Schedule
+    # 일정이 없는 작업은 요청받았을 때만 실행한다. 스케줄러에 등록하지 않고, 서버를 시작할 때
+    # 놓친 작업으로 보충하지도 않는다
+    schedule: Schedule | None
     # 먼저 끝나 있어야 하는 수집 작업의 이름(브리핑). 있으면 작업 함수가 그 수집을 기다리거나
     # 실행하는 함수를 `collect=` 인자로 받는다(`Scheduler.wait_or_run`)
     collects: str | None = None
@@ -273,6 +275,25 @@ def briefing_us(context: JobContext, collect: Callable[[], bool | None]) -> JobR
     return _briefing(context, Market.US, collect)
 
 
+def _rejudge(context: JobContext, market: Market, start: dt.date | None) -> JobResult:
+    """그 시장의 주도 섹터를 `start`부터 다시 판정한다. 메시지는 보내지 않는다.
+
+    `start`가 없으면 처음부터다. `leading.judge`에 날짜를 주지 않으면 마지막 판정일 뒤만 판정하므로
+    가장 이른 날짜를 넘긴다.
+    """
+    return leading.judge(context, market, start or dt.date.min)
+
+
+def rejudge_kr(context: JobContext, start: dt.date | None = None) -> JobResult:
+    """국장 주도 섹터 재계산. 관리의 기준 화면이 시작일과 함께 요청한다."""
+    return _rejudge(context, Market.KR, start)
+
+
+def rejudge_us(context: JobContext, start: dt.date | None = None) -> JobResult:
+    """미장 주도 섹터 재계산. 관리의 기준 화면이 시작일과 함께 요청한다."""
+    return _rejudge(context, Market.US, start)
+
+
 JOBS: tuple[Job, ...] = (
     Job("collect_kr", "국내 수집", collect_kr, Schedule(dt.time(18, 0), "mon-fri")),
     Job("collect_us", "미국 수집", collect_us, Schedule(dt.time(7, 30), "tue-sat")),
@@ -305,6 +326,9 @@ JOBS: tuple[Job, ...] = (
         collects="collect_us",
     ),
     Job("cleanup", "이력·뉴스 정리", cleanup, Schedule(dt.time(4, 0))),
+    # 관리의 기준 화면이 요청할 때만 실행한다
+    Job("rejudge_kr", "국장 주도 섹터 재계산", rejudge_kr, None),
+    Job("rejudge_us", "미장 주도 섹터 재계산", rejudge_us, None),
 )
 
 
@@ -356,6 +380,11 @@ class Scheduler:
 
     def running_jobs(self) -> list[str]:
         return [name for name, lock in self._locks.items() if lock.locked()]
+
+    def pending_jobs(self) -> list[str]:
+        """즉시 실행 요청을 받아 두고 아직 시작하지 않은 작업."""
+        with self._requests_lock:
+            return list(self._requests)
 
     def run_job(self, name: str) -> bool:
         """작업을 실행하고 수집 이력에 기록한다. 이미 실행 중이면 실행하지 않고 False를 돌려준다.
@@ -491,10 +520,15 @@ class Scheduler:
             self._locks[name].release()
 
     def missed_jobs(self, now: dt.datetime) -> list[str]:
-        """마지막 성공 뒤로 예정 시각이 지난 작업. 성공한 적이 없으면 놓친 것으로 본다."""
+        """마지막 성공 뒤로 예정 시각이 지난 작업. 성공한 적이 없으면 놓친 것으로 본다.
+
+        일정이 없는 작업은 놓칠 일이 없으므로 넣지 않는다.
+        """
         missed = []
         with self._context.session_factory() as session:
             for name, job in self.jobs.items():
+                if job.schedule is None:
+                    continue
                 last_success = session.scalar(
                     select(func.max(CollectRun.started_at)).where(
                         CollectRun.job == name, CollectRun.status == RunStatus.SUCCESS
@@ -511,7 +545,8 @@ class Scheduler:
     def start(self, now: dt.datetime) -> None:
         """작업을 일정대로 등록하고, 놓친 작업을 백그라운드에서 실행한다."""
         for name, job in self.jobs.items():
-            self._scheduler.add_job(self.run_job, job.schedule.trigger(), args=[name], id=name)
+            if job.schedule is not None:
+                self._scheduler.add_job(self.run_job, job.schedule.trigger(), args=[name], id=name)
         self._scheduler.start()
         for name in self.missed_jobs(now):
             logger.info("작업 %s: 놓친 실행을 보충", name)

@@ -2,6 +2,8 @@
 
 import copy
 import json
+from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -166,6 +168,63 @@ DEFAULTS: dict[str, Any] = {
         },
     ],
 }
+
+
+@dataclass(frozen=True)
+class Rule:
+    """기준 화면에서 바꾸는 키의 형과 범위(양 끝 포함). 목록은 시장마다의 항목 수다."""
+
+    kind: type
+    low: float = 0
+    high: float = 0
+
+
+# 관리의 기준 화면에서 바꾸는 키(DG02 4절). 여기에 없는 키는 화면에서 바꾸지 않는다.
+# 여러 키에 걸친 조건(`top_n ≤ keep_rank ≤ candidate_count` 등)은 화면(`web/admin.py`)이 본다
+EDITABLE: dict[str, Rule] = {
+    "leading.top_n": Rule(int, 1, 20),
+    "leading.keep_rank": Rule(int, 1, 30),
+    "leading.candidate_count": Rule(int, 5, 100),
+    "leading.min_members": Rule(int, 1, 50),
+    "leading.overlap_pct": Rule(int, 1, 100),
+    "leading.stock_pool": Rule(int, 1, 100),
+    "leading.stocks_per_sector": Rule(int, 1, 10),
+    "strong.top_n": Rule(int, 1, 20),
+    "briefing.news_per_symbol": Rule(int, 1, 10),
+    "briefing.macro": Rule(list, 0, 10),
+    "event.briefing_days": Rule(int, 1, 30),
+    "event.upcoming_days": Rule(int, 1, 365),
+    "event.past_days": Rule(int, 1, 365),
+    "alert.move_pct": Rule(float, 0.5, 30),
+    "alert.disclosure_max_age_hours": Rule(int, 1, 720),
+    "alert.table_emoji": Rule(bool),
+}
+
+
+def value_error(key: str, value: Any) -> str | None:
+    """기준 화면에서 받은 값이 그 키의 형과 범위에 맞지 않으면 그 이유, 맞으면 `None`이다.
+
+    `briefing.macro`는 한 시장의 코드 목록을 넘긴다. 코드가 실제로 있는지는 보지 않는다.
+    """
+    rule = EDITABLE[key]
+    if rule.kind is bool:
+        return None if isinstance(value, bool) else "켜짐·꺼짐만 받습니다"
+    if rule.kind is list:
+        if not isinstance(value, list) or not all(isinstance(code, str) for code in value):
+            return "코드의 목록이어야 합니다"
+        if not rule.low <= len(value) <= rule.high:
+            return f"{rule.high:g}개까지입니다"
+        repeated = [code for code, count in Counter(value).items() if count > 1]
+        return f"중복된 코드가 있습니다: {', '.join(repeated)}" if repeated else None
+    # `True`는 파이썬에서 정수이기도 하다. 숫자 칸에 참·거짓이 들어오지 않게 먼저 거른다
+    numeric = (int,) if rule.kind is int else (int, float)
+    if isinstance(value, bool) or not isinstance(value, numeric):
+        return _range_text(rule)
+    return None if rule.low <= value <= rule.high else _range_text(rule)
+
+
+def _range_text(rule: Rule) -> str:
+    return f"{rule.low:g}~{rule.high:g}의 {'정수' if rule.kind is int else '숫자'}입니다"
 
 
 def _check_key(key: str) -> None:

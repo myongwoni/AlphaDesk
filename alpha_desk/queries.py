@@ -5,7 +5,7 @@ from bisect import bisect_left
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
 from alpha_desk import settings
@@ -20,6 +20,7 @@ from alpha_desk.domain import (
     MacroFrequency,
     Market,
     RunStatus,
+    SectorGroupKind,
     SymbolKind,
 )
 from alpha_desk.models import (
@@ -38,6 +39,7 @@ from alpha_desk.models import (
     NewsSummary,
     PriceDaily,
     SectorGroup,
+    SectorMember,
     SectorReturn,
     Symbol,
 )
@@ -170,6 +172,7 @@ class LeadingSector:
     status: str  # `LeadingStatus`의 `new`·`keep`
     streak_days: int
     returns: dict[int, float]  # 기간(거래일)별 수익률(%). 그 날짜에 저장된 기간만 있다
+    kind: str  # `SectorGroupKind`
 
 
 @dataclass(frozen=True)
@@ -181,6 +184,38 @@ class LeadingStock:
     return_pct: float  # 20일 수익률(%)
     trade_value: int
     currency: str
+    code: str
+
+
+@dataclass(frozen=True)
+class LeadingSpan:
+    """한 그룹이 주도 섹터였던 구간 하나."""
+
+    group_id: int
+    name: str
+    entered: dt.date  # 그 구간의 신규 진입일
+    exited: dt.date | None  # 이탈한 날. 유지 중이면 없다
+    days: int  # 유지 일수(판정한 날을 센다)
+
+
+@dataclass(frozen=True)
+class SectorMemberRow:
+    """섹터 그룹의 구성 종목 한 줄. 값이 없는 종목은 `None`이다."""
+
+    symbol: Symbol
+    return_pct: float | None = None  # 20일 수익률(%)
+    trade_value: int | None = None  # 거래대금. 종목 통화의 금액이다(국장 원, 미장 달러)
+    rank: int | None = None  # 그 날짜의 주도주 순위
+
+
+@dataclass(frozen=True)
+class SectorGroupRow:
+    """섹터 그룹과 그 요약."""
+
+    group: SectorGroup
+    member_count: int  # 현재 구성 종목 수
+    etf_code: str | None  # 대표 ETF의 종목 코드
+    is_leading: bool  # 그 시장의 마지막 판정일에 주도 섹터(신규·유지)인지
 
 
 def watchlist(session: Session, market: Market) -> list[Symbol]:
@@ -632,18 +667,6 @@ def next_earnings(
     return {event.symbol_id: event for event in rows if event.symbol_id is not None}
 
 
-def last_success_at(session: Session, job: str) -> dt.datetime | None:
-    """그 작업의 마지막 성공 실행이 시작된 시각(UTC). 성공한 적이 없으면 `None`이다.
-
-    놓친 작업을 찾을 때(`Scheduler.missed_jobs`)와 같은 기준이다.
-    """
-    return session.scalar(
-        select(func.max(CollectRun.started_at)).where(
-            CollectRun.job == job, CollectRun.status == RunStatus.SUCCESS
-        )
-    )
-
-
 def macro_series(session: Session, active_only: bool = True) -> list[MacroSeries]:
     """거시지표를 화면의 순서(`sort_order`)로 돌려준다. 기본은 켜진 것만이다."""
     query = select(MacroSeries).order_by(MacroSeries.sort_order, MacroSeries.id)
@@ -829,7 +852,7 @@ def leading_sectors(
     판정 결과가 없는 날짜는 둘 다 비어 있다.
     """
     rows = session.execute(
-        select(LeadingSectorDaily, SectorGroup.name)
+        select(LeadingSectorDaily, SectorGroup.name, SectorGroup.kind)
         .join(SectorGroup, SectorGroup.id == LeadingSectorDaily.group_id)
         .where(LeadingSectorDaily.market == market, LeadingSectorDaily.date == day)
         .order_by(LeadingSectorDaily.rank, LeadingSectorDaily.group_id)
@@ -837,7 +860,8 @@ def leading_sectors(
     returns: dict[int, dict[int, float]] = {}
     for group_id, days, value in session.execute(
         select(SectorReturn.group_id, SectorReturn.days, SectorReturn.return_pct).where(
-            SectorReturn.group_id.in_([row.group_id for row, _ in rows]), SectorReturn.date == day
+            SectorReturn.group_id.in_([row.group_id for row, _, _ in rows]),
+            SectorReturn.date == day,
         )
     ):
         returns.setdefault(group_id, {})[days] = value
@@ -849,11 +873,14 @@ def leading_sectors(
             status=row.status,
             streak_days=row.streak_days,
             returns=returns.get(row.group_id, {}),
+            kind=kind,
         )
-        for row, name in rows
+        for row, name, kind in rows
         if row.status != LeadingStatus.EXIT and row.rank is not None
     ]
-    exited = sorted((row.group_id, name) for row, name in rows if row.status == LeadingStatus.EXIT)
+    exited = sorted(
+        (row.group_id, name) for row, name, _ in rows if row.status == LeadingStatus.EXIT
+    )
     return sectors, [name for _, name in exited]
 
 
@@ -868,9 +895,224 @@ def leading_stocks(session: Session, market: Market, day: dt.date) -> dict[int, 
     stocks: dict[int, list[LeadingStock]] = {}
     for row, symbol in rows:
         stocks.setdefault(row.group_id, []).append(
-            LeadingStock(symbol.id, symbol.name, row.return_pct, row.trade_value, symbol.currency)
+            LeadingStock(
+                symbol.id,
+                symbol.name,
+                row.return_pct,
+                row.trade_value,
+                symbol.currency,
+                symbol.code,
+            )
         )
     return stocks
+
+
+# --- 섹터 화면과 지난 브리핑 ---
+
+
+def benchmark_day(session: Session, market: Market) -> dt.date | None:
+    """그 시장 기준 지수(`leading.benchmark`)의 마지막 일봉 날짜. 일봉이 없으면 `None`이다."""
+    code = settings.get(session, "leading.benchmark").get(market)
+    return session.scalar(
+        select(func.max(PriceDaily.date))
+        .join(Symbol, Symbol.id == PriceDaily.symbol_id)
+        .where(Symbol.market == market, Symbol.code == code, Symbol.kind == SymbolKind.INDEX)
+    )
+
+
+def leading_history(session: Session, market: Market, limit: int = 60) -> list[LeadingSpan]:
+    """판정 결과가 있는 최근 `limit`개 날짜 안에서 주도 섹터였던 구간. 진입이 늦은 것부터다.
+
+    진입일은 그 구간이 신규 진입한 날이다(창보다 앞이어도 그 날짜다). 창의 첫날에 이탈만 한
+    구간은 창 안에서 주도 섹터인 날이 없어 뺀다.
+    """
+    days = list(
+        session.scalars(
+            select(LeadingSectorDaily.date)
+            .where(LeadingSectorDaily.market == market)
+            .distinct()
+            .order_by(LeadingSectorDaily.date.desc())
+            .limit(limit)
+        )
+    )
+    if not days:
+        return []
+    start = days[-1]
+    rows = session.execute(
+        select(LeadingSectorDaily, SectorGroup.name)
+        .join(SectorGroup, SectorGroup.id == LeadingSectorDaily.group_id)
+        .where(LeadingSectorDaily.market == market, LeadingSectorDaily.date >= start)
+        .order_by(LeadingSectorDaily.date)
+    ).all()
+    # 창의 첫 행이 유지인 구간은 창보다 앞에서 시작했다. 그 신규 진입일을 한 번에 읽는다
+    carried = {row.group_id for row, _ in rows if row.status == LeadingStatus.KEEP}
+    entered_before: dict[int, dt.date] = dict(
+        session.execute(
+            select(LeadingSectorDaily.group_id, func.max(LeadingSectorDaily.date))
+            .where(
+                LeadingSectorDaily.market == market,
+                LeadingSectorDaily.group_id.in_(carried),
+                LeadingSectorDaily.status == LeadingStatus.NEW,
+                LeadingSectorDaily.date < start,
+            )
+            .group_by(LeadingSectorDaily.group_id)
+        ).all()
+    )
+    spans: list[LeadingSpan] = []
+    current: dict[int, LeadingSpan] = {}  # 그룹별로 아직 이탈하지 않은 구간
+    for row, name in rows:
+        span = current.pop(row.group_id, None)
+        if row.status == LeadingStatus.EXIT:
+            if span is not None:
+                spans.append(replace(span, exited=row.date, days=row.streak_days))
+            continue
+        if span is None or row.status == LeadingStatus.NEW:
+            entered = row.date
+            if row.status == LeadingStatus.KEEP:
+                entered = entered_before.get(row.group_id, row.date)
+            span = LeadingSpan(row.group_id, name, entered, None, row.streak_days)
+        current[row.group_id] = replace(span, days=row.streak_days)
+    spans.extend(current.values())
+    return sorted(spans, key=lambda span: (-span.entered.toordinal(), span.group_id))
+
+
+def sector_history(session: Session, group_id: int, limit: int = 60) -> list[LeadingSectorDaily]:
+    """그 그룹의 판정 행(날짜, 순위, 점수, 상태, 연속 일수) `limit`개. 최근 것부터다."""
+    return list(
+        session.scalars(
+            select(LeadingSectorDaily)
+            .where(LeadingSectorDaily.group_id == group_id)
+            .order_by(LeadingSectorDaily.date.desc())
+            .limit(limit)
+        )
+    )
+
+
+def sector_returns(session: Session, group_id: int) -> list[tuple[dt.date, dict[int, float]]]:
+    """그 그룹의 저장된 기간 수익률 전체. 날짜 오름차순의 (날짜, 기간별 수익률(%))이다."""
+    points: dict[dt.date, dict[int, float]] = {}
+    for date, days, value in session.execute(
+        select(SectorReturn.date, SectorReturn.days, SectorReturn.return_pct)
+        .where(SectorReturn.group_id == group_id)
+        .order_by(SectorReturn.date, SectorReturn.days)
+    ):
+        points.setdefault(date, {})[days] = value
+    return list(points.items())
+
+
+def sector_members(
+    session: Session, group: SectorGroup, day: dt.date | None
+) -> list[SectorMemberRow]:
+    """그 그룹의 현재 구성 종목과 `day`의 주도주 순위. `day`가 없으면 순위 없이 돌려준다.
+
+    테마는 `sector_member`의 마지막 수집 값을, 대표 ETF와 사용자 정의 그룹은 그 날짜의 주도주만
+    값을 채운다. 주도주(순위순) 다음에 수익률이 높은 순이고, 값 없는 종목은 이름순으로 뒤다.
+    """
+    rows = session.execute(
+        select(SectorMember, Symbol, LeadingStockDaily)
+        .join(Symbol, Symbol.id == SectorMember.symbol_id)
+        .outerjoin(
+            LeadingStockDaily,
+            (LeadingStockDaily.market == group.market)
+            & (LeadingStockDaily.date == day)
+            & (LeadingStockDaily.group_id == SectorMember.group_id)
+            & (LeadingStockDaily.symbol_id == SectorMember.symbol_id),
+        )
+        .where(SectorMember.group_id == group.id)
+    )
+    members: list[SectorMemberRow] = []
+    for member, symbol, stock in rows:
+        if group.kind == SectorGroupKind.THEME:
+            values = (member.return_pct, member.trade_value)
+        else:
+            values = (None, None) if stock is None else (stock.return_pct, stock.trade_value)
+        members.append(SectorMemberRow(symbol, *values, None if stock is None else stock.rank))
+    return sorted(
+        members,
+        key=lambda row: (
+            row.rank is None,
+            row.rank or 0,
+            row.return_pct is None,
+            -(row.return_pct or 0.0),
+            row.symbol.name,
+        ),
+    )
+
+
+def sector_groups(
+    session: Session,
+    market: Market,
+    name: str = "",
+    kind: str | None = None,
+    active: bool | None = None,
+) -> list[SectorGroupRow]:
+    """그 시장의 섹터 그룹과 요약. 이름순이다.
+
+    `name`은 이름에 든 글자, `kind`는 종류, `active`는 켜짐(`True`)·꺼짐(`False`)으로 거른다.
+    """
+    conditions = [SectorGroup.market == market]
+    if name:
+        conditions.append(SectorGroup.name.contains(name, autoescape=True))
+    if kind is not None:
+        conditions.append(SectorGroup.kind == kind)
+    if active is not None:
+        conditions.append(SectorGroup.is_active == active)
+    return _sector_group_rows(session, market, conditions)
+
+
+def sector_group(session: Session, group_id: int) -> SectorGroupRow | None:
+    """섹터 그룹 하나와 그 요약. 꺼진 그룹도 돌려주며 없는 id는 `None`이다."""
+    group = session.get(SectorGroup, group_id)
+    if group is None:
+        return None
+    return _sector_group_rows(session, Market(group.market), [SectorGroup.id == group_id])[0]
+
+
+def _sector_group_rows(
+    session: Session, market: Market, conditions: list[ColumnElement[bool]]
+) -> list[SectorGroupRow]:
+    """조건에 맞는 그룹의 요약. 구성 종목 수와 주도 섹터 여부를 그룹마다 조회하지 않는다."""
+    counts = (
+        select(SectorMember.group_id, func.count().label("count"))
+        .group_by(SectorMember.group_id)
+        .subquery()
+    )
+    rows = session.execute(
+        select(SectorGroup, func.coalesce(counts.c.count, 0), Symbol.code)
+        .outerjoin(counts, counts.c.group_id == SectorGroup.id)
+        .outerjoin(Symbol, Symbol.id == SectorGroup.etf_symbol_id)
+        .where(*conditions)
+        .order_by(SectorGroup.name, SectorGroup.id)
+    ).all()
+    last_day = (
+        select(func.max(LeadingSectorDaily.date))
+        .where(LeadingSectorDaily.market == market)
+        .scalar_subquery()
+    )
+    leaders = set(
+        session.scalars(
+            select(LeadingSectorDaily.group_id).where(
+                LeadingSectorDaily.market == market,
+                LeadingSectorDaily.date == last_day,
+                LeadingSectorDaily.status != LeadingStatus.EXIT,
+            )
+        )
+    )
+    return [
+        SectorGroupRow(group, count, etf_code, group.id in leaders)
+        for group, count, etf_code in rows
+    ]
+
+
+def briefing_days(session: Session, market: Market) -> list[dt.date]:
+    """그 시장의 브리핑이 저장된 날짜. 오름차순이다."""
+    return list(
+        session.scalars(
+            select(MarketBriefing.date)
+            .where(MarketBriefing.market == market)
+            .order_by(MarketBriefing.date)
+        )
+    )
 
 
 def briefing_macro(session: Session, market: Market, day: dt.date) -> list[MacroStat]:

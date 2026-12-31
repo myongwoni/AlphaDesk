@@ -1,4 +1,4 @@
-// alpha-desk 공용 스크립트. 화면 색 전환과 표 정렬을 맡는다. 차트는 chart.js에 있다.
+// alpha-desk 공용 스크립트. 화면 색 전환, 표 정렬, 표의 전체 선택을 맡는다. 차트는 chart.js에 있다.
 (function () {
   'use strict';
 
@@ -56,8 +56,11 @@
   }
 
   document.querySelectorAll('table[data-sortable]').forEach(function (table) {
-    const headers = Array.from(table.tHead.rows[0].cells);
-    headers.forEach(function (header, index) {
+    const cells = Array.from(table.tHead.rows[0].cells);
+    // 전체 선택 체크박스가 든 열은 정렬하지 않는다(제목 글을 다시 쓰면 체크박스가 지워진다).
+    const headers = cells.filter(function (cell) { return !cell.querySelector('[data-check-all]'); });
+    headers.forEach(function (header) {
+      const index = cells.indexOf(header);
       header.dataset.label = header.textContent;
       header.style.cursor = 'pointer';
       header.addEventListener('click', function () {
@@ -70,5 +73,16 @@
       });
     });
     markSorted(headers);
+  });
+
+  // 전체 선택: 표 머리의 `data-check-all` 체크박스를 누르면 그 표의 줄(tbody) 체크박스를 모두 켜거나 끈다.
+  document.querySelectorAll('input[type="checkbox"][data-check-all]').forEach(function (all) {
+    const table = all.closest('table');
+    if (!table) throw new Error('전체 선택 체크박스가 표 안에 없습니다: data-check-all');
+    all.addEventListener('change', function () {
+      table.querySelectorAll('tbody input[type="checkbox"]').forEach(function (box) {
+        box.checked = all.checked;
+      });
+    });
   });
 })();

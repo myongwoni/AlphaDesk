@@ -263,6 +263,19 @@ def test_run_now_while_running_runs_once_after_it_ends(
     assert len(job.calls) == 3
 
 
+def test_pending_jobs_lists_requests_not_started_yet(context: JobContext) -> None:
+    job = _BlockingJob()
+    scheduler = _scheduler(context, job)
+    thread = job.run_first(scheduler)
+    try:
+        assert scheduler.pending_jobs() == []  # 실행 중인 것은 대기가 아니다
+        scheduler.run_now("sample", only_new=True)
+        assert scheduler.pending_jobs() == ["sample"]
+    finally:
+        job.finish(thread)
+    assert scheduler.pending_jobs() == [] and len(job.calls) == 2
+
+
 def test_run_now_while_running_runs_after_a_failed_run(
     context: JobContext, session: Session
 ) -> None:
@@ -879,7 +892,88 @@ def test_job_table_has_collect_jobs_and_daily_cleanup() -> None:
         ("briefing_kr", "국장 브리핑", Schedule(dt.time(19, 0), "mon-fri")),
         ("briefing_us", "미장 브리핑", Schedule(dt.time(8, 0), "tue-sat")),
         ("cleanup", "이력·뉴스 정리", DAILY_4AM),
+        ("rejudge_kr", "국장 주도 섹터 재계산", None),
+        ("rejudge_us", "미장 주도 섹터 재계산", None),
     ]
+
+
+# --- 일정 없는 작업(주도 섹터 재계산) ---
+
+
+def _manual_scheduler(context: JobContext, ran: list[dict[str, object]]) -> Scheduler:
+    """일정 있는 작업 `sample`과 일정 없는 작업 `manual`. `manual`은 받은 인자를 적어 둔다."""
+
+    def manual(_context: JobContext, **options: object) -> JobResult:
+        ran.append(options)
+        return JobResult(row_count=1)
+
+    jobs = [
+        Job("sample", "시험 작업", lambda _: JobResult(), DAILY_4AM),
+        Job("manual", "수동 작업", manual, None),
+    ]
+    return Scheduler(context, jobs)
+
+
+def test_missed_jobs_skips_job_without_schedule(context: JobContext, session: Session) -> None:
+    scheduler = _manual_scheduler(context, [])
+    now = dt.datetime(2026, 1, 2, 12, 0, tzinfo=KST)
+    # 성공한 적이 없어도 일정 없는 작업은 놓친 것이 아니다. 일정 있는 작업은 그대로다
+    assert scheduler.missed_jobs(now) == ["sample"]
+    session.add(CollectRun(job="manual", started_at=now, status=RunStatus.FAILED))
+    session.commit()
+    assert scheduler.missed_jobs(now + dt.timedelta(days=30)) == ["sample"]
+
+
+def test_start_neither_registers_nor_runs_job_without_schedule(
+    context: JobContext, session: Session
+) -> None:
+    ran: list[dict[str, object]] = []
+    scheduler = _manual_scheduler(context, ran)
+    scheduler.start(dt.datetime(2026, 1, 2, 12, 0, tzinfo=KST))
+    try:
+        assert [job.id for job in scheduler._scheduler.get_jobs() if job.id == "manual"] == []
+        assert scheduler._scheduler.get_job("sample") is not None
+        deadline = time.monotonic() + 5
+        while not _runs(session) and time.monotonic() < deadline:
+            time.sleep(0.01)  # 놓친 `sample`의 보충이 끝나기를 기다린다
+    finally:
+        scheduler.shutdown()
+    assert [run.job for run in _runs(session)] == ["sample"]
+    assert ran == []
+
+
+def test_job_without_schedule_runs_on_request_with_options(
+    context: JobContext, session: Session
+) -> None:
+    ran: list[dict[str, object]] = []
+    scheduler = _manual_scheduler(context, ran)
+    scheduler.run_now("manual", start=dt.date(2026, 10, 1))
+    assert ran == [{"start": dt.date(2026, 10, 1)}]
+    (run,) = _runs(session)
+    assert (run.job, run.status, run.row_count) == ("manual", RunStatus.SUCCESS, 1)
+
+
+def test_rejudge_jobs_pass_market_and_start_to_judge(
+    context: JobContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[Market, dt.date | None]] = []
+
+    def judge(_context: JobContext, market: Market, start: dt.date | None = None) -> JobResult:
+        calls.append((market, start))
+        return JobResult(row_count=2)
+
+    monkeypatch.setattr(leading, "judge", judge)
+    scheduler = Scheduler(context)
+    scheduler.run_now("rejudge_us", start=dt.date(2026, 10, 1))
+    scheduler.run_now("rejudge_kr", start=None)
+    scheduler.run_job("rejudge_kr")  # 명령으로 실행해도 처음부터다
+    # 시작일이 없으면 가장 이른 날짜를 넘긴다(`judge`는 날짜가 없으면 마지막 판정일 뒤만 판정한다)
+    assert calls == [
+        (Market.US, dt.date(2026, 10, 1)),
+        (Market.KR, dt.date.min),
+        (Market.KR, dt.date.min),
+    ]
+    assert all(job.schedule is not None for job in JOBS if not job.name.startswith("rejudge_"))
 
 
 # --- 뉴스, 브리핑 ---

@@ -1,4 +1,4 @@
-// alpha-desk 차트. 종목 상세와 거시지표 화면에서 불러온다. Lightweight Charts 5.x 기준이다.
+// alpha-desk 차트. 종목 상세, 섹터 그룹 상세, 거시지표 화면에서 불러온다. Lightweight Charts 5.x 기준이다.
 // 차트를 그릴 자리의 `data-src` 주소에서 JSON을 받아 그린다.
 (function () {
   'use strict';
@@ -320,6 +320,29 @@
     };
     fold.addEventListener('toggle', drawBars);
     drawBars(); // 데이터가 오기 전에 이미 펼쳐 둔 경우
+  });
+
+  // 섹터 그룹 상세: 판정 기간마다 선 하나를 그린다. payload는 { periods, points }이고
+  // 점에는 값이 있는 기간만 키로 들어 있다. 범례(`return-legend`)도 같은 색으로 채운다.
+  load('return-chart', function (element, payload) {
+    const colors = ['--accent', '--line-2', '--muted'];
+    const lines = payload.periods.map(function (period, index) {
+      const key = String(period);
+      const data = payload.points
+        .filter(function (point) { return point[key] !== undefined; })
+        .map(function (point) { return { time: point.time, value: point[key] }; });
+      return { data: data, colorVar: colors[Math.min(index, colors.length - 1)], label: period + '일 수익률' };
+    });
+    lineChart(element, lines, 2);
+    const legend = document.getElementById('return-legend');
+    if (!legend) return;
+    legend.replaceChildren.apply(legend, lines.map(function (line) {
+      const item = document.createElement('span');
+      const mark = document.createElement('i');
+      mark.style.background = 'var(' + line.colorVar + ')';
+      item.append(mark, line.label);
+      return item;
+    }));
   });
 
   // 거시지표 화면: 카드가 화면에 들어올 때 그 차트를 그린다(카드가 여러 개다).

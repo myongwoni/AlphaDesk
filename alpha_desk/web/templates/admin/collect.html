@@ -4,12 +4,7 @@
 {% block content %}
 <div class="page-head">
   <h1>관리</h1>
-  <nav class="subtabs" aria-label="관리 화면">
-    <a href="/admin/watchlist"{% if tab == "watchlist" %} class="active"{% endif %}>관심종목</a>
-    <a href="/admin/events"{% if tab == "events" %} class="active"{% endif %}>이벤트</a>
-    <a href="/admin/collect"{% if tab == "collect" %} class="active"{% endif %}>수집 상태</a>
-    <a href="/admin/alerts"{% if tab == "alerts" %} class="active"{% endif %}>알림</a>
-  </nav>
+  {% include "admin/_tabs.html" %}
   {% if notice %}<span class="asof">{{ notice }}</span>{% endif %}
 </div>
 
@@ -25,14 +20,17 @@
           {% set is_running = job.name in running %}
           <tr data-job="{{ job.name }}">
             <td>{{ job.label }}</td>
-            <td>{{ job.schedule.label() }}</td>
+            <td>{{ job.schedule.label() if job.schedule else "수동" }}</td>
             <td data-role="started">{{ run.started_at|kst if run else "-" }}</td>
             <td data-role="status">{% if is_running %}{{ badge("running") }}{% elif run %}{{ badge(run.status) }}{% else %}-{% endif %}</td>
             <td class="num" data-role="count">{{ run.row_count if run else "-" }}</td>
             <td class="num">
+              {# 일정 없는 작업(주도 섹터 재계산)은 기준 화면에서만 요청한다 #}
+              {% if job.schedule %}
               <form method="post" action="/admin/collect/{{ job.name }}/run">
                 <button class="btn small" type="submit" data-role="run"{% if is_running %} disabled{% endif %}>{{ "실행 중" if is_running else "지금 실행" }}</button>
               </form>
+              {% endif %}
             </td>
           </tr>
           {% endfor %}
@@ -160,7 +158,9 @@
     } else {
       cell.textContent = '-';
     }
+    // 일정 없는 작업의 줄에는 단추가 없다.
     const button = row.querySelector('[data-role="run"]');
+    if (!button) return;
     button.disabled = running;
     button.textContent = running ? '실행 중' : '지금 실행';
   }

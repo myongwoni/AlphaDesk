@@ -8,7 +8,7 @@ import datetime as dt
 import logging
 from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
@@ -86,6 +86,43 @@ class StrongSector:
     is_leading: bool  # 그 날짜의 주도 섹터(신규·유지)인지
 
 
+@dataclass(frozen=True)
+class _Steps:
+    """판정의 1~4단계 결과."""
+
+    scores: dict[int, float]  # 대상의 점수
+    qualified: set[int]  # 자격을 통과한 대상
+    kept: list[GroupRow]  # 겹침 제거 뒤 남은 그룹. 순위순이다
+    dropped: dict[int, int]  # 겹쳐서 빠진 후보와, 먼저 남아 있던 겹친 그룹
+
+
+@dataclass(frozen=True)
+class RankingRow:
+    """전체 순위의 한 줄. 판정할 수 없는 날에는 수익률과 등락률만 있다."""
+
+    group_id: int
+    name: str
+    kind: str
+    returns: tuple[float | None, ...]  # `Ranking.periods` 순서의 기간 수익률(%)
+    change_pct: float | None  # 일간 등락률(%)
+    score: float | None = None  # 판정 대상일 때만 있다
+    rank: int | None = None  # 겹침 제거 뒤의 순위
+    selected: bool = False  # 주도 섹터로 뽑히는지
+    reason: str = ""  # 탈락 사유. 뽑히면 빈 글이다
+
+
+@dataclass(frozen=True)
+class Ranking:
+    """기준 지수의 마지막 일봉 날짜 하루를, 지금의 기준과 구성으로 계산한 전체 순위."""
+
+    day: dt.date | None  # 지수 일봉이 없으면 없다
+    judgeable: bool
+    skip_note: str  # 판정할 수 없는 까닭. 판정 가능한 날이면 빈 글이다
+    periods: tuple[int, ...]
+    index_returns: tuple[float, ...] | None  # `periods` 순서의 지수 수익률(%)
+    rows: list[RankingRow]  # 켜진 그룹 전부. 점수순이고 점수 없는 그룹은 이름순으로 뒤다
+
+
 # --- 판정 규칙(순수 함수) ---
 
 
@@ -126,6 +163,66 @@ def _overlaps(one: Collection[int], other: Collection[int], overlap_pct: float) 
     return len(set(one) & set(other)) * 100 >= overlap_pct * smaller
 
 
+def _unqualified(row: GroupRow, index_returns: Sequence[float], rules: Rules) -> str:
+    """자격에 걸린 첫 기간의 사유. 모든 기간의 수익률이 0보다 크고 지수보다 높으면 빈 글이다."""
+    for days, value, index in zip(rules.periods, row.returns, index_returns, strict=True):
+        if value <= 0:
+            return f"{days}일이 0 이하"
+        if value <= index:
+            return f"{days}일이 지수보다 낮음"
+    return ""
+
+
+def _is_selected(rank: int, was_leading: bool, rules: Rules) -> bool:
+    """그 순위가 주도 섹터인지. 전 거래일 주도 섹터는 유지 순위까지, 새 그룹은 진입 순위까지다."""
+    return rank <= (max(rules.top_n, rules.keep_rank) if was_leading else rules.top_n)
+
+
+def _rank_groups(
+    rows: Sequence[GroupRow],
+    index_returns: Sequence[float],
+    members: Mapping[int, Collection[int]],
+    previous: Collection[int],
+    rules: Rules,
+) -> _Steps:
+    """판정의 1~4단계(대상, 점수, 자격, 겹침 제거). `judge_day`와 `ranking`이 함께 쓴다."""
+    # 1. 대상
+    targets = [row for row in rows if is_target(row, rules)]
+    # 2. 점수. 동점은 첫 기간(20일) 수익률이 높은 쪽이 앞선다(그것도 같으면 id순)
+    scores = _scores(targets)
+
+    def order(row: GroupRow) -> tuple[float, float, int]:
+        return (-scores[row.group_id], -row.returns[0], row.group_id)
+
+    # 3. 자격: 모든 기간의 수익률이 0보다 크고 지수보다 높다
+    qualified = sorted(
+        (row for row in targets if not _unqualified(row, index_returns, rules)), key=order
+    )
+    candidates = qualified[: rules.candidate_count] + [
+        row for row in qualified[rules.candidate_count :] if row.group_id in previous
+    ]
+    # 4. 겹침 제거: 전 거래일 주도 섹터를 먼저 보고(안정 정렬이라 점수순이 남는다), 이미 남긴
+    # 그룹과 겹치면 뺀다. 순위는 남은 그룹의 점수순이다
+    kept: list[GroupRow] = []
+    dropped: dict[int, int] = {}
+    for row in sorted(candidates, key=lambda row: row.group_id not in previous):
+        mine = members.get(row.group_id, ())
+        blocker = next(
+            (
+                other.group_id
+                for other in kept
+                if _overlaps(mine, members.get(other.group_id, ()), rules.overlap_pct)
+            ),
+            None,
+        )
+        if blocker is None:
+            kept.append(row)
+        else:
+            dropped[row.group_id] = blocker
+    kept.sort(key=order)
+    return _Steps(scores, {row.group_id for row in qualified}, kept, dropped)
+
+
 def judge_day(
     rows: Sequence[GroupRow],
     index_returns: Sequence[float],
@@ -138,53 +235,18 @@ def judge_day(
     `index_returns`는 `rows`의 수익률과 같은 순서의 지수 기간 수익률, `members`는 그룹의 구성
     종목, `previous`는 전 거래일 주도 섹터의 연속 일수다(첫날은 비어 있다).
     """
-    # 1. 대상
-    targets = [row for row in rows if is_target(row, rules)]
-    # 2. 점수. 동점은 첫 기간(20일) 수익률이 높은 쪽이 앞선다(그것도 같으면 id순)
-    scores = _scores(targets)
-
-    def order(row: GroupRow) -> tuple[float, float, int]:
-        return (-scores[row.group_id], -row.returns[0], row.group_id)
-
-    # 3. 자격: 모든 기간의 수익률이 0보다 크고 지수보다 높다
-    qualified = sorted(
-        (
-            row
-            for row in targets
-            if all(
-                value > 0 and value > index
-                for value, index in zip(row.returns, index_returns, strict=True)
-            )
-        ),
-        key=order,
-    )
-    candidates = qualified[: rules.candidate_count] + [
-        row for row in qualified[rules.candidate_count :] if row.group_id in previous
-    ]
-    # 4. 겹침 제거: 전 거래일 주도 섹터를 먼저 보고(안정 정렬이라 점수순이 남는다), 이미 남긴
-    # 그룹과 겹치면 뺀다. 순위는 남은 그룹의 점수순이다
-    kept: list[GroupRow] = []
-    for row in sorted(candidates, key=lambda row: row.group_id not in previous):
-        mine = members.get(row.group_id, ())
-        if not any(
-            _overlaps(mine, members.get(other.group_id, ()), rules.overlap_pct) for other in kept
-        ):
-            kept.append(row)
-    kept.sort(key=order)
+    steps = _rank_groups(rows, index_returns, members, previous, rules)
+    scores = steps.scores
     # 5·6. 선정과 상태
     results: list[SectorResult] = []
-    for rank, row in enumerate(kept, start=1):
+    for rank, row in enumerate(steps.kept, start=1):
         streak = previous.get(row.group_id)
-        if streak is not None and rank <= max(rules.top_n, rules.keep_rank):
-            results.append(
-                SectorResult(
-                    row.group_id, rank, scores[row.group_id], LeadingStatus.KEEP, streak + 1
-                )
-            )
-        elif streak is None and rank <= rules.top_n:
-            results.append(
-                SectorResult(row.group_id, rank, scores[row.group_id], LeadingStatus.NEW, 1)
-            )
+        if not _is_selected(rank, streak is not None, rules):
+            continue
+        status = LeadingStatus.NEW if streak is None else LeadingStatus.KEEP
+        results.append(
+            SectorResult(row.group_id, rank, scores[row.group_id], status, (streak or 0) + 1)
+        )
     selected = {result.group_id for result in results}
     results.extend(
         SectorResult(group_id, None, scores.get(group_id), LeadingStatus.EXIT, previous[group_id])
@@ -409,6 +471,171 @@ def _skip_note(
     return f"{SKIP_PREFIX}{market} {last:%y/%m/%d} (값 있는 그룹 {counts.get(last, 0)}/{active})"
 
 
+def _judgeable_days(
+    dates: Sequence[dt.date],
+    index_returns: Mapping[dt.date, tuple[float, ...]],
+    counts: Mapping[dt.date, int],
+    active: int,
+) -> list[dt.date]:
+    """판정 가능한 날: 지수 수익률이 있고, 값이 있는 켜진 그룹이 켜진 그룹의 절반 이상이다."""
+    return [day for day in dates if day in index_returns and 0 < active <= counts.get(day, 0) * 2]
+
+
+def _previous_leaders(session: Session, market: Market, before: dt.date | None) -> dict[int, int]:
+    """전 거래일(`before` 앞에서 판정 행이 저장된 마지막 날) 주도 섹터의 저장된 연속 일수.
+
+    판정 가능한 날은 지금의 그룹 구성으로 정하므로, 그룹을 끄거나 켠 뒤에는 저장된 판정일과
+    어긋날 수 있다. 연속 일수가 끊기지 않도록 저장된 행의 날짜를 따른다.
+    """
+    if before is None:
+        return {}
+    last = (
+        select(func.max(LeadingSectorDaily.date))
+        .where(LeadingSectorDaily.market == market, LeadingSectorDaily.date < before)
+        .scalar_subquery()
+    )
+    return dict(
+        session.execute(
+            select(LeadingSectorDaily.group_id, LeadingSectorDaily.streak_days).where(
+                LeadingSectorDaily.market == market,
+                LeadingSectorDaily.date == last,
+                LeadingSectorDaily.status != LeadingStatus.EXIT,
+            )
+        ).all()
+    )
+
+
+def _with(name: str) -> str:
+    """이름 뒤에 붙는 조사. 받침이 있는 한글로 끝나면 `과`, 그 밖에는 `와`다."""
+    last = ord(name[-1]) if name else 0
+    return "과" if 0xAC00 <= last <= 0xD7A3 and (last - 0xAC00) % 28 else "와"
+
+
+def ranking(session: Session, market: Market) -> Ranking:
+    """기준 지수의 마지막 일봉 날짜의 전체 순위를 지금의 기준과 구성으로 계산한다.
+
+    저장하지 않는다. 전 거래일 주도 섹터는 `judge`처럼 앞서 저장된 마지막 판정일의 행에서 읽는다.
+    탈락 사유는 판정 순서에서 먼저 걸린 것 하나다.
+    """
+    rules = load_rules(session)
+    groups = list(
+        session.scalars(
+            select(SectorGroup)
+            .where(SectorGroup.market == market, SectorGroup.is_active)
+            .order_by(SectorGroup.id)
+        )
+    )
+    group_ids = [group.id for group in groups]
+    names = {group.id: group.name for group in groups}
+    dates, index_returns = _index_returns(session, market, rules.periods)
+    counts = _complete_counts(session, group_ids, rules.periods)
+    judgeable = _judgeable_days(dates, index_returns, counts, len(groups))
+    day = dates[-1] if dates else None
+    can_judge = day is not None and day in judgeable[-1:]
+
+    returns: dict[int, dict[int, float]] = {}
+    daily: dict[int, tuple[float, int | None]] = {}
+    if day is not None:
+        for group_id, period, value in session.execute(
+            select(SectorReturn.group_id, SectorReturn.days, SectorReturn.return_pct).where(
+                SectorReturn.group_id.in_(group_ids),
+                SectorReturn.days.in_(rules.periods),
+                SectorReturn.date == day,
+            )
+        ):
+            returns.setdefault(group_id, {})[period] = value
+        for group_id, change_pct, member_count in session.execute(
+            select(SectorDaily.group_id, SectorDaily.change_pct, SectorDaily.member_count).where(
+                SectorDaily.group_id.in_(group_ids), SectorDaily.date == day
+            )
+        ):
+            daily[group_id] = (change_pct, member_count)
+    complete = {
+        group.id: GroupRow(
+            group.id,
+            group.kind,
+            tuple(returns[group.id][period] for period in rules.periods),
+            daily.get(group.id, (0.0, None))[1],
+        )
+        for group in groups
+        if all(period in returns.get(group.id, {}) for period in rules.periods)
+    }
+
+    steps = _Steps({}, set(), [], {})
+    members: dict[int, set[int]] = {}
+    previous: dict[int, int] = {}
+    benchmark = index_returns.get(day, ()) if day is not None else ()
+    if day is not None and can_judge:
+        for group_id, symbol_id in session.execute(
+            select(SectorMember.group_id, SectorMember.symbol_id).where(
+                SectorMember.group_id.in_(group_ids)
+            )
+        ):
+            members.setdefault(group_id, set()).add(symbol_id)
+        previous = _previous_leaders(session, market, day)
+        steps = _rank_groups(list(complete.values()), benchmark, members, previous, rules)
+    ranks = {row.group_id: rank for rank, row in enumerate(steps.kept, start=1)}
+
+    def reason(group_id: int) -> str:
+        """판정 가능한 날의 탈락 사유. 판정 순서에서 먼저 걸린 것이다."""
+        row = complete.get(group_id)
+        if row is None:
+            return "수익률 없음"
+        if not is_target(row, rules):
+            return f"구성 종목 {row.member_count or 0}개 (기준 {rules.min_members}개)"
+        if group_id not in steps.qualified:
+            return _unqualified(row, benchmark, rules)
+        if group_id in steps.dropped:
+            other = steps.dropped[group_id]
+            mine, theirs = members.get(group_id, set()), members.get(other, set())
+            overlap = len(mine & theirs) * 100 / min(len(mine), len(theirs))
+            return f"{names[other]}{_with(names[other])} 겹침 ({overlap:.0f}%)"
+        if group_id not in ranks:
+            return "후보 밖"
+        if not _is_selected(ranks[group_id], group_id in previous, rules):
+            return f"순위 밖 ({ranks[group_id]}위)"
+        return ""
+
+    rows: list[RankingRow] = []
+    for group in groups:
+        own = returns.get(group.id, {})
+        row = RankingRow(
+            group_id=group.id,
+            name=group.name,
+            kind=group.kind,
+            returns=tuple(own.get(period) for period in rules.periods),
+            change_pct=daily[group.id][0] if group.id in daily else None,
+        )
+        if can_judge:
+            why = reason(group.id)
+            row = replace(
+                row,
+                score=steps.scores.get(group.id),
+                rank=ranks.get(group.id),
+                selected=not why,
+                reason=why,
+            )
+        rows.append(row)
+    # 점수순(동점은 첫 기간 수익률, id순). 점수 없는 그룹은 이름순으로 뒤에 둔다
+    rows.sort(
+        key=lambda row: (
+            (1, 0.0, 0.0, row.name, row.group_id)
+            if row.score is None
+            else (0, -row.score, -(row.returns[0] or 0.0), "", row.group_id)
+        )
+    )
+    return Ranking(
+        day=day,
+        judgeable=can_judge,
+        skip_note=""
+        if can_judge
+        else _skip_note(market, dates, index_returns, counts, len(groups)),
+        periods=rules.periods,
+        index_returns=benchmark or None,
+        rows=rows,
+    )
+
+
 def judge(context: JobContext, market: Market, start: dt.date | None = None) -> JobResult:
     """그 시장의 주도 섹터와 주도주를 판정해 저장한다. 건수는 쓴 `leading_sector_daily` 행이다.
 
@@ -430,12 +657,7 @@ def judge(context: JobContext, market: Market, start: dt.date | None = None) -> 
         dates, index_returns = _index_returns(session, market, rules.periods)
         group_ids = list(kinds)
         counts = _complete_counts(session, group_ids, rules.periods)
-        # 판정 가능한 날: 지수 수익률이 있고, 값이 있는 켜진 그룹이 켜진 그룹의 절반 이상이다
-        judgeable = [
-            day
-            for day in dates
-            if day in index_returns and 0 < len(kinds) <= counts.get(day, 0) * 2
-        ]
+        judgeable = _judgeable_days(dates, index_returns, counts, len(kinds))
         notes: tuple[str, ...] = ()
         if not dates or dates[-1] not in judgeable:
             notes = (_skip_note(market, dates, index_returns, counts, len(kinds)),)
@@ -450,19 +672,8 @@ def judge(context: JobContext, market: Market, start: dt.date | None = None) -> 
             )
             first = next((day for day in judgeable if last is not None and day > last), last)
         days = [day for day in judgeable if first is None or day >= first]
-        earlier = [day for day in judgeable if first is not None and day < first]
         # 전 거래일 주도 섹터의 연속 일수. 날짜를 넘어가며 이어 쓴다
-        previous: dict[int, int] = {}
-        if earlier:
-            previous = dict(
-                session.execute(
-                    select(LeadingSectorDaily.group_id, LeadingSectorDaily.streak_days).where(
-                        LeadingSectorDaily.market == market,
-                        LeadingSectorDaily.date == earlier[-1],
-                        LeadingSectorDaily.status != LeadingStatus.EXIT,
-                    )
-                ).all()
-            )
+        previous = _previous_leaders(session, market, first)
 
         # 범위의 결과를 지운다. 판정하는 날짜의 주도주는 날짜마다 지운다(테마의 주도주를 남긴다)
         in_range = [] if first is None else [LeadingSectorDaily.date >= first]

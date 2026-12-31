@@ -283,13 +283,14 @@ def test_leading_sectors_in_rank_order_with_exited_names(session: Session) -> No
 
     sectors, exited = queries.leading_sectors(session, Market.KR, DAY)
 
+    keep, new = LeadingStatus.KEEP, LeadingStatus.NEW
     assert sectors == [
-        queries.LeadingSector(ship, "조선", 1, LeadingStatus.KEEP, 12, {20: 18.2, 60: 45.0}),
-        queries.LeadingSector(arms, "방산", 2, LeadingStatus.NEW, 1, {20: 12.4, 60: 30.1}),
+        queries.LeadingSector(ship, "조선", 1, keep, 12, {20: 18.2, 60: 45.0}, "theme"),
+        queries.LeadingSector(arms, "방산", 2, new, 1, {20: 12.4, 60: 30.1}, "theme"),
     ]
     assert exited == ["2차전지", "게임"]  # 그룹 id순
     assert queries.leading_sectors(session, Market.KR, PREV) == (
-        [queries.LeadingSector(battery, "2차전지", 1, LeadingStatus.KEEP, 5, {20: 9.0, 60: 10.0})],
+        [queries.LeadingSector(battery, "2차전지", 1, keep, 5, {20: 9.0, 60: 10.0}, "theme")],
         [],
     )
 
@@ -348,10 +349,10 @@ def test_leading_stocks_by_group_in_rank_order(session: Session) -> None:
 
     assert stocks == {
         ship: [
-            queries.LeadingStock(a.id, "A 이름", 10.0, 1_000, "KRW"),
-            queries.LeadingStock(b.id, "B 이름", 20.0, 2_000, "KRW"),
+            queries.LeadingStock(a.id, "A 이름", 10.0, 1_000, "KRW", "A"),
+            queries.LeadingStock(b.id, "B 이름", 20.0, 2_000, "KRW", "B"),
         ],
-        arms: [queries.LeadingStock(a.id, "A 이름", 10.0, 1_000, "KRW")],
+        arms: [queries.LeadingStock(a.id, "A 이름", 10.0, 1_000, "KRW", "A")],
     }
     assert [stock.name for stock in queries.leading_stocks(session, Market.KR, PREV)[ship]] == [
         "C 이름"
@@ -377,7 +378,7 @@ def test_leading_stocks_us_trade_value_is_in_dollars(session: Session) -> None:
     session.flush()
 
     assert queries.leading_stocks(session, Market.US, DAY) == {
-        energy: [queries.LeadingStock(xom.id, "XOM 이름", 5.5, 2_500_000_000, "USD")]
+        energy: [queries.LeadingStock(xom.id, "XOM 이름", 5.5, 2_500_000_000, "USD", "XOM")]
     }
 
 

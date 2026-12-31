@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}{{ group.name }}{% endblock %}
+{% macro status_badge(item) -%}
+{% if item.status == "new" %}<span class="badge new">신규</span>{% elif item.status == "keep" %}<span class="badge">유지 {{ item.streak_days }}일</span>{% else %}<span class="badge">이탈</span>{% endif %}
+{%- endmacro %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ group.name }} <small>{{ kind_label }} · {{ market_label }}</small></h1>
+  {% if leader %}<span class="badge new">주도 섹터 {{ leader.rank }}위</span> {{ status_badge(leader) }}{% endif %}
+  {% if not group.is_active %}<span class="badge warn">꺼짐</span>{% endif %}
+  <a class="badge" href="/sectors?market={{ group.market }}">← 섹터 목록</a>
+  {% if day %}<span class="asof">기준일 {{ day|day }}</span>{% endif %}
+</div>
+
+<div class="grid">
+  <section class="card col-12" id="summary">
+    <h2>요약</h2>
+    <div class="kv">
+      <div><span>점수</span><b>{{ "-" if not row or row.score is none else "%.2f"|format(row.score) }}</b></div>
+      {% for period in periods %}
+      <div><span>{{ period }}일 수익률</span><b class="{{ returns[loop.index0]|direction }}">{{ returns[loop.index0]|pct }}</b></div>
+      {% endfor %}
+      <div><span>일간 등락률</span><b class="{{ (row.change_pct if row else none)|direction }}">{{ (row.change_pct if row else none)|pct }}</b></div>
+      <div><span>구성 종목</span><b>{{ found.member_count }}개</b></div>
+      <div><span>자격</span><b>{{ qualification }}</b></div>
+      {% if found.etf_code %}
+      <div><span>대표 ETF</span><b><a href="/symbols/{{ group.market }}/{{ found.etf_code }}">{{ found.etf_code }}</a></b></div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card col-12">
+    <h2>수익률 추이 <span class="right">저장된 전체 · %</span></h2>
+    {% if has_chart %}
+    <div class="chart mid" id="return-chart" data-src="/api/sectors/{{ group.id }}/returns"></div>
+    {# 범례는 chart.js가 선과 같은 색으로 채운다 #}
+    <p class="legend" id="return-legend"></p>
+    {% else %}
+    <p class="note">수익률 이력이 이틀 치 이상 쌓이면 그립니다</p>
+    {% endif %}
+  </section>
+
+  <section class="card col-7" id="members">
+    <h2>구성 종목 <span class="badge">{{ members|length }}개</span></h2>
+    {% if members %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>종목</th><th>주도주</th><th class="num">{{ periods[0] }}일 수익률</th><th class="num">거래대금 ({{ currency|amount_unit }})</th></tr></thead>
+        <tbody>
+          {% for member in members %}
+          <tr>
+            <td class="name"><a href="/symbols/{{ member.symbol.market }}/{{ member.symbol.code }}">{{ member.symbol.name }}</a><span class="sub">{{ member.symbol.code }}</span></td>
+            <td>{% if member.rank %}<span class="badge new">{{ member.rank }}위</span>{% endif %}</td>
+            <td class="num {{ member.return_pct|direction }}">{{ member.return_pct|pct }}</td>
+            <td class="num{% if member.trade_value is none %} flat{% endif %}">{{ member.trade_value|trade_amount(member.symbol.currency) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if all_values %}
+    <p class="note">수익률과 거래대금은 마지막으로 수집한 값이다.</p>
+    {% else %}
+    <p class="note">수익률과 거래대금은 주도주만 적는다.</p>
+    {% endif %}
+    {% else %}
+    <p class="note">구성 종목이 없습니다</p>
+    {% endif %}
+  </section>
+
+  <section class="card col-5" id="history">
+    <h2>판정 이력{% if history %} <span class="right">최근 {{ history|length }}건</span>{% endif %}</h2>
+    {% if history %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>날짜</th><th class="num">순위</th><th class="num">점수</th><th>상태</th></tr></thead>
+        <tbody>
+          {% for item in history %}
+          <tr>
+            <td>{{ item.date|date }}</td>
+            <td class="num{% if item.rank is none %} flat{% endif %}">{{ "-" if item.rank is none else item.rank }}</td>
+            <td class="num{% if item.score is none %} flat{% endif %}">{{ "-" if item.score is none else "%.2f"|format(item.score) }}</td>
+            <td>{{ status_badge(item) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="note">주도 섹터로 판정된 적이 없습니다</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block foot %}{% if has_chart %} · 차트: TradingView Lightweight Charts™ Copyright (с) 2025 TradingView, Inc. <a href="https://www.tradingview.com/" target="_blank" rel="noopener">https://www.tradingview.com/</a>{% endif %}{% endblock %}
+{% block scripts %}
+{% if has_chart %}
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js" integrity="sha384-oqMcaI4Wk8y8LxBb5ZeIshGgv++WObZxJFlX2Q4YR6G15wDLNptTLuNelkiGmQzX" crossorigin="anonymous"></script>
+<script src="/static/chart.js"></script>
+{% endif %}
+{% endblock %}

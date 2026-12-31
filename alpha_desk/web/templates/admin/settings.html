@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}관리 · 기준{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>관리</h1>
+  {% include "admin/_tabs.html" %}
+  {% if notice %}<span class="asof">{{ notice }}</span>{% endif %}
+</div>
+
+<div class="grid">
+  {# 소제목(h3)의 모양이 카드 바로 아래에만 걸려 있어 폼을 카드로 쓴다 #}
+  <form class="card col-12" id="settings" method="post" action="/admin/settings">
+    <h2>기준</h2>
+    {% for name, reason in errors.items() %}
+    <p class="error-box">{{ labels.get(name, name) }}: {{ reason }}</p>
+    {% endfor %}
+    {% for title, fields in sections %}
+    <h3>{{ title }}</h3>
+    <div class="fields">
+      {% if loop.first %}
+      {# 판정 기간은 바꾸면 이력과 연속 일수가 끊겨 값만 보여 준다 #}
+      <span class="field">판정 기간 (거래일)<b>{{ periods|join(", ") }}</b></span>
+      {% endif %}
+      {% for name, label in fields %}
+      {% if name in flags %}
+      <label class="field">{{ label }}<input type="checkbox" name="{{ name }}" value="1"{% if texts[name] %} checked{% endif %} style="width: auto; align-self: flex-start"></label>
+      {% elif name in macro_fields %}
+      <label class="field">{{ label }} (쉼표로 구분, {{ macro_max }}개까지)<input type="text" name="{{ name }}" value="{{ texts[name] }}" maxlength="200"{% if name in errors %} aria-invalid="true"{% endif %}></label>
+      {% else %}
+      <label class="field">{{ label }} ({{ ranges[name] }})<input type="text" name="{{ name }}" value="{{ texts[name] }}" inputmode="decimal" maxlength="10"{% if name in errors %} aria-invalid="true"{% endif %}></label>
+      {% endif %}
+      {% endfor %}
+    </div>
+    {% endfor %}
+    <p class="form-row" style="margin: 16px 0 0"><button class="btn primary" type="submit">저장</button><span class="note" style="margin: 0">한 칸이라도 틀리면 아무것도 저장하지 않습니다. 판정 기준은 다음 판정부터 쓰이고, 지난 판정은 아래에서 다시 계산해야 바뀝니다.</span></p>
+    <p class="note">순위는 신규 진입 순위 ≤ 유지 순위 ≤ 겹침 제거 후보 수, 주도주는 섹터마다 주도주 수 ≤ 주도주 후보 수여야 합니다. 최소 구성 종목 수는 테마에만 적용합니다.</p>
+    <p class="note">쓸 수 있는 거시지표 코드: {% for item in series %}{{ item.code }} ({{ item.name }}){% if not loop.last %} · {% endif %}{% else %}없음{% endfor %}</p>
+  </form>
+
+  <section class="card col-12" id="rejudge">
+    <h2>주도 섹터 다시 계산</h2>
+    <form class="form-row" method="post" action="/admin/settings/rejudge">
+      <label class="field">시장
+        <select name="market">
+          {% for value, label in markets.items() %}
+          <option value="{{ value }}"{% if rejudge.market == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">시작일 (비우면 처음부터)<input type="date" name="start" value="{{ rejudge.start }}" max="{{ today }}"></label>
+      <button class="btn" type="submit">다시 계산</button>
+    </form>
+    {% set field_names = {"market": "시장", "start": "시작일"} %}
+    {% for field, reason in rejudge_errors.items() %}
+    <p class="error-box">{% if field in field_names %}{{ field_names[field] }}: {% endif %}{{ reason }}</p>
+    {% endfor %}
+    <p class="note">지금의 기준과 그룹 구성으로 시작일부터 마지막 날짜까지 다시 판정합니다. 백그라운드로 실행하며 메시지는 다시 보내지 않습니다. 결과는 <a href="/admin/collect">수집 상태</a>의 이력에서 봅니다. 그 시장의 수집이나 다시 계산이 도는 동안에는 받지 않습니다.</p>
+  </section>
+</div>
+{% endblock %}

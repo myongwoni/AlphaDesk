@@ -193,3 +193,79 @@ def test_m4_event_settings_use_known_values(session: Session) -> None:
     for rule in settings.get(session, "event.rules"):
         domain.Region(rule["region"])
         domain.EventCategory(rule["category"])
+
+
+# --- 기준 화면에서 바꾸는 키 ---
+
+
+def test_editable_keys_match_database_spec() -> None:
+    ranges = {
+        key: (rule.kind, rule.low, rule.high)
+        for key, rule in settings.EDITABLE.items()
+        if rule.kind in (int, float)
+    }
+    assert ranges == {
+        "leading.top_n": (int, 1, 20),
+        "leading.keep_rank": (int, 1, 30),
+        "leading.candidate_count": (int, 5, 100),
+        "leading.min_members": (int, 1, 50),
+        "leading.overlap_pct": (int, 1, 100),
+        "leading.stock_pool": (int, 1, 100),
+        "leading.stocks_per_sector": (int, 1, 10),
+        "strong.top_n": (int, 1, 20),
+        "briefing.news_per_symbol": (int, 1, 10),
+        "event.briefing_days": (int, 1, 30),
+        "event.upcoming_days": (int, 1, 365),
+        "event.past_days": (int, 1, 365),
+        "alert.move_pct": (float, 0.5, 30),
+        "alert.disclosure_max_age_hours": (int, 1, 720),
+    }
+    assert set(settings.EDITABLE) - set(ranges) == {"briefing.macro", "alert.table_emoji"}
+    # 판정 기간과 비교 지수, 보관 일수는 화면에서 바꾸지 않는다
+    assert not {"leading.periods", "leading.benchmark", "retention.news_days"} & set(
+        settings.EDITABLE
+    )
+
+
+def test_defaults_of_editable_keys_are_valid() -> None:
+    for key in settings.EDITABLE:
+        default = settings.DEFAULTS[key]
+        values = default.values() if key == "briefing.macro" else [default]
+        assert [settings.value_error(key, value) for value in values] == [None] * len(values)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "expected"),
+    [
+        ("leading.top_n", 1, None),
+        ("leading.top_n", 20, None),
+        ("leading.top_n", 0, "1~20의 정수입니다"),
+        ("leading.top_n", 21, "1~20의 정수입니다"),
+        ("leading.top_n", 5.0, "1~20의 정수입니다"),  # 정수 칸은 소수를 받지 않는다
+        ("leading.top_n", "5", "1~20의 정수입니다"),
+        ("leading.top_n", None, "1~20의 정수입니다"),
+        ("leading.top_n", True, "1~20의 정수입니다"),  # 참·거짓을 1로 읽지 않는다
+        ("alert.move_pct", True, "0.5~30의 숫자입니다"),
+        ("alert.move_pct", 0.5, None),
+        ("alert.move_pct", 30, None),
+        ("alert.move_pct", 0.49, "0.5~30의 숫자입니다"),
+        ("alert.move_pct", 30.01, "0.5~30의 숫자입니다"),
+        ("alert.move_pct", float("nan"), "0.5~30의 숫자입니다"),
+        ("alert.table_emoji", False, None),
+        ("alert.table_emoji", 1, "켜짐·꺼짐만 받습니다"),
+        ("alert.table_emoji", "on", "켜짐·꺼짐만 받습니다"),
+        ("briefing.macro", [], None),
+        ("briefing.macro", [str(number) for number in range(10)], None),
+        ("briefing.macro", [str(number) for number in range(11)], "10개까지입니다"),
+        ("briefing.macro", ["GOLD", "WTI", "GOLD"], "중복된 코드가 있습니다: GOLD"),
+        ("briefing.macro", "GOLD", "코드의 목록이어야 합니다"),
+        ("briefing.macro", ["GOLD", 1], "코드의 목록이어야 합니다"),
+    ],
+)
+def test_value_error_checks_kind_and_range(key: str, value: object, expected: str | None) -> None:
+    assert settings.value_error(key, value) == expected
+
+
+def test_value_error_unknown_key_raises() -> None:
+    with pytest.raises(KeyError):
+        settings.value_error("leading.periods", [20, 60])

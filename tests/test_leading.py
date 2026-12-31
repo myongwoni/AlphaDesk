@@ -626,6 +626,45 @@ def test_judge_start_uses_previous_judgeable_day(context: JobContext, session: S
     assert [row[3:] for row in _sectors(session)] == [("new", 1), ("keep", 2), ("keep", 3)]
 
 
+def test_judge_start_continues_from_last_stored_day_after_groups_change(
+    context: JobContext, session: Session
+) -> None:
+    """그룹을 끄거나 켜서 판정 가능한 날이 달라져도, 연속 일수는 저장된 마지막 판정일에서 잇는다."""
+    _index(session, 64)
+    t3 = DATES[63]
+    one, two, three = (_group(session, name) for name in ("조선", "방산", "원자력"))
+    for day in (T0, T1, T2, t3):
+        _values(session, one, day, 10, 10)
+    for group_id in (two, three):
+        _values(session, group_id, T0, -1, -1)
+        _values(session, group_id, T2, -1, -1)
+    session.commit()
+    leading.judge(context, Market.KR, start=T0)
+    # T1은 3개 중 1개만 값이 있어 판정하지 않았다
+    stored = [(T0, one, 1, "new", 1), (T2, one, 1, "keep", 2)]
+    assert _sectors(session)[:2] == stored
+
+    # 값이 없던 그룹을 끄면 T1이 지금 구성으로는 판정 가능한 날이 된다(저장된 행은 없다)
+    for group_id in (two, three):
+        session.get_one(models.SectorGroup, group_id).is_active = False
+    session.commit()
+    leading.judge(context, Market.KR, start=T2)
+    assert _sectors(session) == [*stored, (t3, one, 1, "keep", 3)]
+
+    # 다시 켜면 T1과 t3이 판정 가능한 날에서 빠진다. 정기 판정도 저장된 마지막 날(t3)에서 잇는다
+    for group_id in (two, three):
+        session.get_one(models.SectorGroup, group_id).is_active = True
+    t4 = DATES[64]
+    _bars(
+        session, session.scalar(select(models.Symbol.id).where(models.Symbol.code == "KOSPI")), [t4]
+    )
+    for group_id in (one, two, three):
+        _values(session, group_id, t4, 10, 10)
+    session.commit()
+    leading.judge(context, Market.KR)
+    assert [row for row in _sectors(session) if row[1] == one][-1] == (t4, one, 1, "keep", 4)
+
+
 def test_judge_etf_group_stocks_from_daily_bars(context: JobContext, session: Session) -> None:
     _index(session, 61, Market.US)
     tech = _group(session, "기술", ETF, Market.US)
@@ -771,3 +810,202 @@ def test_is_target_follows_min_members() -> None:
     assert not leading.is_target(_row(1, 1, 1, THEME, None), RULES)
     assert leading.is_target(_row(1, 1, 1, ETF, None), RULES)
     assert leading.is_target(_row(1, 1, 1, THEME, 2), _rules(min_members=2))
+
+
+# --- 전체 순위 ---
+
+
+def _members(session: Session, group_id: int, symbol_ids: list[int]) -> None:
+    for symbol_id in symbol_ids:
+        session.add(models.SectorMember(group_id=group_id, symbol_id=symbol_id))
+
+
+def _ranked(found: leading.Ranking) -> dict[str, tuple[float | None, int | None, bool, str]]:
+    """이름별 (점수, 순위, 선정, 사유)."""
+    return {row.name: (row.score, row.rank, row.selected, row.reason) for row in found.rows}
+
+
+def test_ranking_spec_example(session: Session) -> None:
+    """DG04 2절의 예시. 지수는 20일 +3%, 60일 +8%다."""
+    closes = [100.0] * 40 + [108 / 1.03] * 20 + [108.0]
+    _bars(session, _symbol(session, "KOSPI", kind=SymbolKind.INDEX), DATES[:61], closes)
+    values = {"조선": (18, 45), "방산": (12, 30), "원자력": (9, 10), "은행": (1, 12)}
+    ids = {name: _group(session, name) for name in [*values, "2차전지"]}
+    for name, (r20, r60) in values.items():
+        _values(session, ids[name], T0, r20, r60)
+    _values(session, ids["2차전지"], T0, 6, -4)
+    session.flush()
+
+    found = leading.ranking(session, Market.KR)
+
+    assert (found.day, found.judgeable, found.skip_note) == (T0, True, "")
+    assert found.periods == (20, 60)
+    assert found.index_returns == pytest.approx((3.0, 8.0))
+    assert _ranked(found) == {
+        "조선": (100.0, 1, True, ""),
+        "방산": (75.0, 2, True, ""),
+        "원자력": (37.5, 3, True, ""),
+        "은행": (25.0, None, False, "20일이 지수보다 낮음"),
+        "2차전지": (12.5, None, False, "60일이 0 이하"),
+    }
+    first = found.rows[0]
+    assert (first.group_id, first.kind, first.returns, first.change_pct) == (
+        ids["조선"],
+        THEME,
+        (18.0, 45.0),
+        0.0,
+    )
+    assert _sectors(session) == []  # 저장하지 않는다
+
+
+def test_ranking_reasons_in_judgement_order(session: Session) -> None:
+    """사유 여섯 가지. 여러 단계에 걸리는 그룹은 앞선 단계의 사유만 적는다."""
+    _index(session, 61)
+    for key, value in (("top_n", 1), ("keep_rank", 1), ("candidate_count", 3)):
+        settings.put(session, f"leading.{key}", value)
+    ship, parts = _group(session, "조선"), _group(session, "조선기자재")
+    _values(session, ship, T0, 50, 50)
+    _values(session, parts, T0, 40, 40)
+    symbols = [_symbol(session, f"00000{n}") for n in range(1, 6)]
+    _members(session, ship, symbols)
+    _members(session, parts, symbols[3:] + [_symbol(session, "000009")])  # 3종목 중 2종목
+    _values(session, _group(session, "방산"), T0, 30, 30)
+    _values(session, _group(session, "원자력"), T0, 20, 20)
+    _values(session, _group(session, "은행"), T0, -1, 60)
+    _values(session, _group(session, "작은 테마"), T0, -5, -5, count=2)  # 자격에도 걸린다
+    half = _group(session, "값 부족")
+    session.add(models.SectorReturn(group_id=half, date=T0, days=20, return_pct=7.0))
+    off = _group(session, "꺼진 테마", is_active=False)
+    _values(session, off, T0, 90, 90)
+    session.flush()
+
+    found = leading.ranking(session, Market.KR)
+
+    assert found.judgeable
+    assert _ranked(found) == {
+        "조선": (87.5, 1, True, ""),
+        "조선기자재": (62.5, None, False, "조선과 겹침 (67%)"),
+        "방산": (37.5, 2, False, "순위 밖 (2위)"),
+        "원자력": (12.5, None, False, "후보 밖"),
+        "은행": (50.0, None, False, "20일이 0 이하"),
+        "작은 테마": (None, None, False, "구성 종목 2개 (기준 3개)"),
+        "값 부족": (None, None, False, "수익률 없음"),
+    }
+    # 점수순이고 점수 없는 그룹은 이름순으로 뒤다. 꺼진 그룹은 없다
+    assert [row.name for row in found.rows] == [
+        "조선",
+        "조선기자재",
+        "은행",
+        "방산",
+        "원자력",
+        "값 부족",
+        "작은 테마",
+    ]
+    assert {row.name: row.returns for row in found.rows}["값 부족"] == (7.0, None)
+
+
+def test_ranking_previous_leader_keeps_until_keep_rank(session: Session) -> None:
+    """전 거래일 주도 섹터는 8위까지 남고, 새 그룹은 5위까지다."""
+    _index(session, 62)
+    ids = [_group(session, f"그룹{n}") for n in range(1, 10)]
+    for n, group_id in enumerate(ids, start=1):
+        _values(session, group_id, T0, 100 - n, 100 - n)
+        _values(session, group_id, T1, 100 - n, 100 - n)
+    _leading_row(session, ids[7], KEEP)  # 8위 그룹이 T0의 주도 섹터다
+    _leading_row(session, ids[8], EXIT)  # 이탈한 그룹은 전 거래일 주도 섹터가 아니다
+
+    ranked = _ranked(leading.ranking(session, Market.KR))
+
+    assert [name for name, row in ranked.items() if row[2]] == [
+        *(f"그룹{n}" for n in range(1, 6)),
+        "그룹8",
+    ]
+    assert ranked["그룹6"][1:] == (6, False, "순위 밖 (6위)")
+    assert ranked["그룹8"][1:] == (8, True, "")
+    assert ranked["그룹9"][1:] == (9, False, "순위 밖 (9위)")
+
+
+def test_ranking_overlap_keeps_previous_leader_first(session: Session) -> None:
+    _index(session, 62)
+    chips, ai = _group(session, "반도체"), _group(session, "AI")
+    for day in (T0, T1):
+        _values(session, chips, day, 10, 10)
+        _values(session, ai, day, 20, 20)
+    symbols = [_symbol(session, "000001"), _symbol(session, "000002")]
+    _members(session, chips, symbols)
+    _members(session, ai, symbols)
+    _leading_row(session, chips, NEW)
+
+    ranked = _ranked(leading.ranking(session, Market.KR))
+
+    # 점수가 낮아도 전 거래일 주도 섹터가 남는다. 받침 없는 이름에는 `와`를 붙인다
+    assert ranked == {
+        "AI": (100.0, None, False, "반도체와 겹침 (100%)"),
+        "반도체": (0.0, 1, True, ""),
+    }
+
+
+def test_ranking_unjudgeable_day_has_values_only(session: Session) -> None:
+    _index(session, 62)
+    ids = [_group(session, name) for name in ("조선", "방산", "원자력")]
+    for group_id in ids:
+        _values(session, group_id, T0, 10, 10)
+    _values(session, ids[0], T1, 12, 34)  # 3개 중 1개만 값이 있다
+    session.flush()
+
+    found = leading.ranking(session, Market.KR)
+
+    assert (found.day, found.judgeable) == (T1, False)
+    assert found.skip_note == f"판정 안 함: KR {T1:%y/%m/%d} (값 있는 그룹 1/3)"
+    assert found.index_returns == (0.0, 0.0)
+    assert [(row.name, row.returns, row.change_pct) for row in found.rows] == [
+        ("방산", (None, None), None),
+        ("원자력", (None, None), None),
+        ("조선", (12.0, 34.0), 0.0),
+    ]
+    assert all(row == (None, None, False, "") for row in _ranked(found).values())
+
+
+def test_ranking_without_index_bars(session: Session) -> None:
+    _values(session, _group(session, "조선"), T0, 10, 10)
+    session.flush()
+
+    found = leading.ranking(session, Market.KR)
+
+    assert (found.day, found.judgeable, found.index_returns) == (None, False, None)
+    assert found.skip_note == "판정 안 함: KR (지수 일봉 없음)"
+    assert [(row.name, row.returns, row.change_pct, row.reason) for row in found.rows] == [
+        ("조선", (None, None), None, "")
+    ]
+    assert leading.ranking(session, Market.US).rows == []
+
+
+def test_ranking_matches_judge_and_follows_current_rules(
+    context: JobContext, session: Session
+) -> None:
+    _index(session, 62)
+    ids = [_group(session, name) for name in ("조선", "방산", "원자력")]
+    for day in (T0, T1):
+        for group_id, value in zip(ids, (30, 20, -1), strict=True):
+            _values(session, group_id, day, value, value)
+    session.commit()
+    leading.judge(context, Market.KR)
+    stored = _sectors(session)
+
+    found = leading.ranking(session, Market.KR)
+
+    # 같은 날 `judge`가 뽑은 것과 같다
+    assert [(T1, row.group_id, row.rank) for row in found.rows if row.selected] == [
+        row[:3] for row in stored if row[0] == T1
+    ]
+
+    # 기준을 바꾸면 전체 순위만 바뀌고 저장된 판정은 그대로다(유지 여유도 1위까지로 줄였다)
+    settings.put(session, "leading.top_n", 1)
+    settings.put(session, "leading.keep_rank", 1)
+    session.commit()
+    assert _ranked(leading.ranking(session, Market.KR)) == {
+        "조선": (100.0, 1, True, ""),
+        "방산": (50.0, 2, False, "순위 밖 (2위)"),
+        "원자력": (0.0, None, False, "20일이 0 이하"),
+    }
+    assert _sectors(session) == stored

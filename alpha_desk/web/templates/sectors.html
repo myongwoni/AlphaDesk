@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}섹터{% endblock %}
+{% macro num(text, sort, class="") -%}
+<td class="num{% if sort is none %} flat{% elif class %} {{ class }}{% endif %}" data-sort="{{ "" if sort is none else sort }}">{{ text }}</td>
+{%- endmacro %}
+{% macro score(value) -%}
+{{ num("-" if value is none else "%.2f"|format(value), value) }}
+{%- endmacro %}
+{% block content %}
+<div class="page-head">
+  <h1>섹터</h1>
+  <nav class="tabs" aria-label="시장">
+    {% for value, label in markets.items() %}
+    <a href="/sectors?market={{ value }}"{% if value == market %} class="active"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  {% if ranking.day %}
+  <span class="asof">기준일 {{ ranking.day|day }} · 비교 지수 {{ benchmark }}{% if ranking.index_returns %}{% for period in ranking.periods %} {% if not loop.first %}· {% endif %}{{ period }}일 {{ ranking.index_returns[loop.index0]|pct }}{% endfor %}{% endif %}</span>
+  {% endif %}
+</div>
+
+<div class="grid">
+  <section class="card col-12" id="leaders">
+    <h2>주도 섹터{% if leaders %} <span class="badge">{{ leaders|length }}개</span>{% endif %}</h2>
+    {% if leaders %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead>
+          <tr>
+            <th class="num">순위</th>
+            <th>섹터</th>
+            <th>종류</th>
+            <th class="num">점수</th>
+            {% for period in ranking.periods %}<th class="num">{{ period }}일</th>{% endfor %}
+            <th>상태</th>
+            <th>주도주 ({{ ranking.periods[0] }}일 수익률)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for sector in leaders %}
+          <tr>
+            <td class="num">{{ sector.rank }}</td>
+            <td class="name"><a href="/sectors/{{ sector.group_id }}">{{ sector.name }}</a></td>
+            <td class="flat">{{ kinds.get(sector.kind, sector.kind) }}</td>
+            {# 점수는 지금의 기준으로 계산한 값이다. 꺼진 그룹은 점수가 없다 #}
+            {{ score(scores.get(sector.group_id)) }}
+            {% for period in ranking.periods %}
+            {% set value = sector.returns.get(period) %}
+            <td class="num {{ value|direction }}">{{ value|pct }}</td>
+            {% endfor %}
+            <td>{% if sector.status == "new" %}<span class="badge new">신규</span>{% else %}<span class="badge">유지 {{ sector.streak_days }}일</span>{% endif %}</td>
+            <td class="wrap">{% for stock in stocks.get(sector.group_id, []) %}{% if not loop.first %} · {% endif %}<a href="/symbols/{{ market }}/{{ stock.code }}">{{ stock.name }}</a> <span class="{{ stock.return_pct|direction }}">{{ stock.return_pct|pct }}</span>{% else %}<span class="flat">-</span>{% endfor %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% elif not has_values %}
+    <p class="note">섹터 값이 없습니다. 수집이 한 번 끝나면 보입니다</p>
+    {% elif not ranking.judgeable %}
+    <p class="note">판정하지 못했습니다: {{ skip_reason }}</p>
+    {% else %}
+    <p class="note">주도 섹터 없음</p>
+    {% endif %}
+    {% if exited %}<p class="note">이탈: {{ exited|join(", ") }}</p>{% endif %}
+    {% if leaders %}<p class="note">점수는 지금의 기준과 그룹 구성으로 계산한 값이다.</p>{% endif %}
+  </section>
+
+  <section class="card col-8" id="ranking">
+    <h2>전체 순위 <span class="badge">켜진 그룹 {{ ranking.rows|length }}개</span>{% if rows %} <span class="right">열 제목을 누르면 정렬</span>{% endif %}</h2>
+    <form class="form-row" method="get" action="/sectors">
+      <input type="hidden" name="market" value="{{ market }}">
+      <input type="search" name="q" value="{{ q }}" placeholder="이름 검색" maxlength="50" aria-label="이름 검색">
+      <select name="kind" aria-label="종류">
+        <option value="">전체 종류</option>
+        {% for value, label in kinds.items() %}
+        <option value="{{ value }}"{% if value == kind %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn" type="submit">보기</button>
+    </form>
+    {% if rows %}
+    <div class="table-wrap">
+      <table class="data" data-sortable>
+        <thead>
+          <tr>
+            <th>섹터</th>
+            <th class="num" data-dir="desc">점수</th>
+            {% for period in ranking.periods %}<th class="num">{{ period }}일</th>{% endfor %}
+            <th class="num">일간</th>
+            <th>자격</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+          {% set status = "주도 %d위"|format(row.rank) if row.selected else row.reason %}
+          <tr>
+            <td class="name" data-sort="{{ row.name }}"><a href="/sectors/{{ row.group_id }}">{{ row.name }}</a></td>
+            {{ score(row.score) }}
+            {% for value in row.returns %}
+            {{ num(value|pct, value, value|direction) }}
+            {% endfor %}
+            {{ num(row.change_pct|pct, row.change_pct, row.change_pct|direction) }}
+            <td data-sort="{{ status }}">{% if status %}<span class="badge{% if row.selected %} new{% endif %}">{{ status }}</span>{% else %}<span class="flat">-</span>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% elif ranking.rows %}
+    <p class="note">조건에 맞는 그룹이 없습니다</p>
+    {% else %}
+    <p class="note">켜진 섹터 그룹이 없습니다. 수집이 한 번 끝나면 보입니다</p>
+    {% endif %}
+    {% if ranking.rows %}
+    <p class="note">{{ ranking.rows|length }}개 중 {{ rows|length }}개 표시</p>
+    <p class="note">지금의 기준과 그룹 구성으로 계산한 값이다. 기준을 바꾼 뒤 다시 계산하지 않았으면 위의 주도 섹터와 다를 수 있다.</p>
+    {% endif %}
+  </section>
+
+  <section class="card col-4" id="history">
+    <h2>이력 <span class="right">최근 60거래일</span></h2>
+    {% if history %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>섹터</th><th>진입</th><th>이탈</th><th class="num">유지</th></tr></thead>
+        <tbody>
+          {% for span in history %}
+          <tr>
+            <td class="name"><a href="/sectors/{{ span.group_id }}">{{ span.name }}</a></td>
+            <td>{{ span.entered|date }}</td>
+            {% if span.exited %}<td>{{ span.exited|date }}</td>{% else %}<td class="flat">유지 중</td>{% endif %}
+            <td class="num">{{ span.days }}일</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="note">주도 섹터였던 그룹이 없습니다</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

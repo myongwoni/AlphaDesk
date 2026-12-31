@@ -9,9 +9,9 @@ from sqlalchemy.orm import Session
 
 from alpha_desk import queries, settings
 from alpha_desk.collectors import years_before
-from alpha_desk.models import Symbol
+from alpha_desk.models import SectorGroup, Symbol
 from alpha_desk.scheduler import KST
-from alpha_desk.web import current_time, get_session
+from alpha_desk.web import GroupId, current_time, get_session
 
 router = APIRouter(prefix="/api")
 
@@ -106,6 +106,26 @@ def macro_values(
         "points": [{"time": point.date.isoformat(), "value": point.value} for point in points],
         "events": events,
     }
+
+
+@router.get("/sectors/{group_id}/returns", response_model=None)
+def sector_returns(
+    group_id: GroupId, session: Annotated[Session, Depends(get_session)]
+) -> dict[str, Any] | JSONResponse:
+    """섹터 그룹의 저장된 기간 수익률(%) 전체. 날짜 오름차순이다.
+
+    점마다 판정 기간(`leading.periods`)을 키로 값을 싣고, 값이 없는 기간은 그 점에서 키를 뺀다.
+    판정 기간의 값이 하나도 없는 날짜는 싣지 않는다. 꺼진 그룹도 답한다.
+    """
+    if session.get(SectorGroup, group_id) is None:
+        return JSONResponse({"detail": f"섹터 그룹을 찾지 못했습니다: {group_id}"}, status_code=404)
+    periods = settings.get(session, "leading.periods")
+    points = []
+    for date, values in queries.sector_returns(session, group_id):
+        shown = {str(period): values[period] for period in periods if period in values}
+        if shown:
+            points.append({"time": date.isoformat(), **shown})
+    return {"periods": periods, "points": points}
 
 
 @router.get("/symbols/{symbol_id}/flows", response_model=None)

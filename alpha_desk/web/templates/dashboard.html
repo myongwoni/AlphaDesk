@@ -31,6 +31,20 @@
   </section>
   {% endfor %}
 
+  <section class="card col-12" id="leading">
+    <h2>주도 섹터 <a class="more" href="/sectors?market={{ market }}">섹터 화면 →</a></h2>
+    {% if leaders %}
+    <div class="chips">
+      {% for sector in leaders %}
+      {% set value = sector.returns.get(leading_period) %}
+      <a class="chip" href="/sectors/{{ sector.group_id }}"><b>{{ sector.name }}{% if sector.status == "new" %} <span class="badge new">신규</span>{% endif %}</b><small>{% if sector.status != "new" %}유지 {{ sector.streak_days }}일 · {% endif %}{{ leading_period }}일 <span class="{{ value|direction }}">{{ value|pct }}</span></small></a>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="note">주도 섹터 없음</p>
+    {% endif %}
+  </section>
+
   <section class="card col-12">
     <h2>관심종목{% if quotes %} <span class="badge">{{ quotes|length }}종목</span> <span class="right">열 제목을 누르면 정렬</span>{% endif %}</h2>
     {% if quotes %}

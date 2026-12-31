@@ -1,0 +1,247 @@
+{% extends "base.html" %}
+{% block title %}브리핑{% endblock %}
+{% macro day_link(value, text) -%}
+<a class="btn small" href="/briefing?market={{ market }}&amp;date={{ value.isoformat() }}">{{ text }}</a>
+{%- endmacro %}
+{% block content %}
+<div class="page-head">
+  <h1>브리핑</h1>
+  <nav class="tabs" aria-label="시장">
+    {% for value, label in markets.items() %}
+    <a href="/briefing?market={{ value }}"{% if value == market %} class="active"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  {% if has_days %}
+  {# 날짜 이동은 브리핑이 저장된 날짜만 오간다. 날짜 칸으로 고른 날짜에 브리핑이 없으면 안내가 나온다 #}
+  <form class="seg" method="get" action="/briefing">
+    <input type="hidden" name="market" value="{{ market }}">
+    {% if previous %}{{ day_link(previous, "← 이전") }}{% else %}<button class="btn small" type="button" disabled>← 이전</button>{% endif %}
+    <input type="date" name="date" value="{{ day.isoformat() }}" aria-label="날짜">
+    <button class="btn small" type="submit">보기</button>
+    {% if following %}{{ day_link(following, "다음 →") }}{% else %}<button class="btn small" type="button" disabled>다음 →</button>{% endif %}
+  </form>
+  {% endif %}
+  {% if briefing %}<span class="asof">{{ day|day }} · 작성 {{ briefing.created_at|kst }}</span>{% endif %}
+</div>
+
+{% if not briefing %}
+<div class="grid">
+  <section class="card col-12">
+    {% if not has_days %}
+    <h2>저장된 브리핑이 없습니다</h2>
+    <p class="note">브리핑 작업이 한 번 끝나면 보입니다. <a class="badge" href="/admin/collect">수집 상태 확인</a></p>
+    {% else %}
+    <h2>{{ day|date }}의 브리핑이 없습니다</h2>
+    <p class="note">가까운 날짜:
+      {% if previous %}<a class="badge" href="/briefing?market={{ market }}&amp;date={{ previous.isoformat() }}">{{ previous|day }}</a>{% endif %}
+      {% if following %}<a class="badge" href="/briefing?market={{ market }}&amp;date={{ following.isoformat() }}">{{ following|day }}</a>{% endif %}
+    </p>
+    {% endif %}
+  </section>
+</div>
+{% else %}
+<div class="grid">
+  <section class="card {{ "col-4" if flows is not none else "col-12" }}" id="indices">
+    <h2>지수</h2>
+    <div class="table-wrap">
+      <table class="data">
+        <tbody>
+          {% for quote in indices %}
+          {# 그 날짜의 일봉이 없는 지수는 값을 비운다(앞선 봉의 값을 적지 않는다) #}
+          {% set on_day = quote.date == day %}
+          <tr>
+            <td>{{ quote.symbol.name }}</td>
+            <td class="num{% if not on_day %} flat{% endif %}">{{ quote.close|price(quote.symbol) if on_day else "-" }}</td>
+            <td class="num {{ quote.change_pct|direction if on_day else "flat" }}">{{ quote.change_pct|pct if on_day else "-" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {% if flows is not none %}
+  <section class="card col-8" id="flows">
+    <h2>수급 <span class="right">순매수 · 억 원</span></h2>
+    {% if flows %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>시장</th><th class="num">외국인</th><th class="num">기관</th><th class="num">개인</th></tr></thead>
+        <tbody>
+          {% for code, flow in flows %}
+          <tr>
+            <td>{{ code }}</td>
+            {% for value in (flow.foreign_net, flow.institution_net, flow.individual_net) %}
+            <td class="num {{ value|eok_direction }}">{{ value|eok }}</td>
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="note">수급 없음</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <section class="card col-12" id="leaders">
+    <h2>주도 섹터 <a class="more" href="/sectors?market={{ market }}">섹터 화면 →</a></h2>
+    {% if leaders %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead>
+          <tr>
+            <th class="num">순위</th>
+            <th>섹터</th>
+            {% for period in periods %}<th class="num">{{ period }}일</th>{% endfor %}
+            <th>상태</th>
+            <th>주도주 ({{ periods[0] }}일 수익률)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for sector in leaders %}
+          <tr>
+            <td class="num">{{ sector.rank }}</td>
+            <td class="name"><a href="/sectors/{{ sector.group_id }}">{{ sector.name }}</a></td>
+            {% for period in periods %}
+            {% set value = sector.returns.get(period) %}
+            <td class="num {{ value|direction }}">{{ value|pct }}</td>
+            {% endfor %}
+            <td>{% if sector.status == "new" %}<span class="badge new">신규</span>{% else %}<span class="badge">유지 {{ sector.streak_days }}일</span>{% endif %}</td>
+            <td class="wrap">{% for stock in stocks.get(sector.group_id, []) %}{% if not loop.first %} · {% endif %}<a href="/symbols/{{ market }}/{{ stock.code }}">{{ stock.name }}</a> <span class="{{ stock.return_pct|direction }}">{{ stock.return_pct|pct }}</span>{% else %}<span class="flat">-</span>{% endfor %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="note">주도 섹터 없음</p>
+    {% endif %}
+    {% if exited %}<p class="note">이탈: {{ exited|join(", ") }}</p>{% endif %}
+  </section>
+
+  <section class="card col-6" id="strong">
+    <h2>당일 강세 섹터 <span class="right">일간 등락률</span></h2>
+    {% if strong %}
+    <div class="table-wrap">
+      <table class="data">
+        <tbody>
+          {% for sector in strong %}
+          <tr>
+            <td class="name"><a href="/sectors/{{ sector.group_id }}">{{ sector.name }}</a></td>
+            <td class="num {{ sector.change_pct|direction }}">{{ sector.change_pct|pct }}</td>
+            <td>{% if sector.is_leading %}<span class="badge new">주도</span>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="note">강세 섹터 없음</p>
+    {% endif %}
+  </section>
+
+  <section class="card col-6" id="macro">
+    <h2>거시지표 <a class="more" href="/macro">거시지표 화면 →</a></h2>
+    {% if macro_stats %}
+    <div class="table-wrap">
+      <table class="data">
+        <tbody>
+          {% for stat in macro_stats %}
+          <tr>
+            <td>{{ stat.series.name }}{% if stat.date and stat.date != day %}<span class="sub">{{ stat.date|date }} 기준</span>{% endif %}</td>
+            <td class="num">{{ stat.value|macro_value }}{% if stat.value is not none and stat.series.unit == "%" %}%{% endif %}</td>
+            <td class="num {{ stat.change|direction }}">{{ stat|macro_change }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="note">이 시장에 싣는 거시지표가 없습니다</p>
+    {% endif %}
+  </section>
+
+  {% if events %}
+  <section class="card col-12" id="events">
+    <h2>이벤트 <span class="badge">{{ event_days }}일 이내 · 핵심</span> <span class="right">{{ event_base|date }} 기준</span></h2>
+    <ul class="list">
+      {% for event in events %}
+      <li><time>{{ event.date|day }}</time><span>{{ event.title }}</span>{% if event.note %}<span class="meta">{{ event.note }}</span>{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  <section class="card col-12" id="ai">
+    <h2>AI 요약</h2>
+    {% if briefing.ai_text %}
+    <div class="ai">
+      <p>{{ briefing.ai_text }}</p>
+      <p class="note">AI가 쓴 문장입니다. 사실은 기사에서 확인하세요</p>
+    </div>
+    {% else %}
+    <p class="note">AI 요약 없음</p>
+    {% endif %}
+  </section>
+
+  <section class="card col-6" id="quotes">
+    <h2>관심종목 등락{% if quotes %} <span class="badge">{{ quotes|length }}종목</span>{% endif %}</h2>
+    {% if quotes %}
+    <div class="table-wrap">
+      <table class="data">
+        <tbody>
+          {% for quote in quotes %}
+          <tr>
+            <td class="name"><a href="/symbols/{{ quote.symbol.market }}/{{ quote.symbol.code }}">{{ quote.symbol.name }}</a></td>
+            <td class="num">{{ quote.close|price(quote.symbol) }}</td>
+            <td class="num {{ quote.change_pct|direction }}">{{ quote.change_pct|pct }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="note">이 날짜의 일봉이 있는 관심종목이 없습니다</p>
+    {% endif %}
+  </section>
+
+  {% if earnings %}
+  <section class="card col-6" id="earnings">
+    <h2>실적 발표 <span class="badge">{{ event_days }}일 이내</span> <span class="right">{{ event_base|date }} 기준</span></h2>
+    <ul class="list">
+      {% for symbol, event in earnings %}
+      <li><time>{{ event.date|day }}</time><a class="who" href="/symbols/{{ symbol.market }}/{{ symbol.code }}">{{ symbol.name }}</a>{% if event.note %}<span class="meta">{{ event.note }}</span>{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if disclosures %}
+  <section class="card col-6" id="disclosures">
+    <h2>신규 공시 <span class="badge">{{ disclosures|length }}건</span></h2>
+    <ul class="list">
+      {# 제목과 주소는 외부에서 받은 값이다. 자동 이스케이프에 맡기고 http(s) 주소만 링크로 만든다. #}
+      {% for item, symbol in disclosures %}
+      <li><a class="who" href="/symbols/{{ symbol.market }}/{{ symbol.code }}">{{ symbol.name }}</a>{% if item.url is http_url %}<a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>{% else %}<span>{{ item.title }}</span>{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if news %}
+  <section class="card col-6" id="news">
+    <h2>뉴스 요약 <span class="ai-tag">AI 요약</span></h2>
+    <ul class="list">
+      {% for symbol, summary, sentiment in news %}
+      <li>{% if sentiment %}<span class="badge"><b class="{{ sentiment[1] }}">{{ sentiment[0] }}</b></span>{% endif %}<a class="who" href="/symbols/{{ symbol.market }}/{{ symbol.code }}">{{ symbol.name }}</a><span>{{ summary.summary }}</span></li>
+      {% endfor %}
+    </ul>
+    <p class="note">AI가 쓴 문장입니다. 사실은 기사에서 확인하세요</p>
+  </section>
+  {% endif %}
+</div>
+<p class="note">수치는 지금 저장된 값이라 그날 보낸 메시지와 다를 수 있습니다.</p>
+{% endif %}
+{% endblock %}

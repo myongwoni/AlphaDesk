@@ -32,6 +32,7 @@ from alpha_desk.domain import (
     TemporaryError,
 )
 from alpha_desk.models import CollectRun, PriceDaily, Symbol
+from alpha_desk.scheduler import JOBS
 from alpha_desk.web.app import create_app
 
 ORIGIN = {"Origin": "http://127.0.0.1:8000"}
@@ -175,6 +176,19 @@ def test_toggle_turns_off_and_on(app: FastAPI, client: TestClient) -> None:
     client.post(f"/admin/watchlist/{symbol_id}/toggle", headers=ORIGIN)
     assert _symbol(app, "005930").is_active is True
     assert "삼성전자" in client.get("/").text
+
+
+def test_watchlist_greys_cells_without_safe_filter(app: FastAPI, client: TestClient) -> None:
+    _register(client, "KR", "005930", "삼성전자")
+    on = client.get("/admin/watchlist").text
+    # 켜진 종목은 일봉 출처가 없는 칸만 흐리게 적는다
+    assert "<td>삼성전자<span" in on and '<td class="flat">-</td>' in on and "<td>켜짐</td>" in on
+    symbol_id = _symbol(app, "005930").id
+    client.post(f"/admin/watchlist/{symbol_id}/toggle", headers=ORIGIN)
+    off = client.get("/admin/watchlist").text
+    assert '<td class="flat">삼성전자<span' in off and '<td class="flat">꺼짐</td>' in off
+    template = Path(web.__file__).parent / "templates" / "admin" / "watchlist.html"
+    assert "|safe" not in template.read_text(encoding="utf-8")
 
 
 def test_toggle_unknown_or_non_watch_symbol_is_404(app: FastAPI, client: TestClient) -> None:
@@ -554,6 +568,28 @@ def test_run_now_unknown_job_is_404(app: FastAPI, client: TestClient) -> None:
 
 def test_run_now_without_origin_is_403(app: FastAPI, client: TestClient) -> None:
     assert client.post("/admin/collect/cleanup/run").status_code == 403
+    assert _run_count(app) == 0
+
+
+def test_collect_page_shows_manual_jobs_without_run_button(client: TestClient) -> None:
+    page = client.get("/admin/collect").text
+    for job, label in (
+        ("rejudge_kr", "국장 주도 섹터 재계산"),
+        ("rejudge_us", "미장 주도 섹터 재계산"),
+    ):
+        row = page.split(f'<tr data-job="{job}">')[1].split("</tr>")[0]
+        assert f"<td>{label}</td>" in row and "<td>수동</td>" in row
+        assert "<form" not in row and "지금 실행" not in row
+        assert f"/admin/collect/{job}/run" not in page
+    assert page.count('type="submit" data-role="run"') == len(JOBS) - 2
+    # 5초 갱신 스크립트는 단추 없는 줄에서 멈추지 않는다
+    assert "if (!button) return;" in page
+
+
+def test_run_now_manual_job_is_400(app: FastAPI, client: TestClient) -> None:
+    response = client.post("/admin/collect/rejudge_us/run", headers=ORIGIN)
+    assert response.status_code == 400
+    assert "수집 상태 화면에서 실행하지 않는 작업입니다: 미장 주도 섹터 재계산" in response.text
     assert _run_count(app) == 0
 
 
