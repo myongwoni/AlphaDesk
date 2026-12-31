@@ -18,6 +18,7 @@ from alpha_desk.models import (
     LeadingStockDaily,
     MacroSeries,
     MacroValue,
+    MarketBriefing,
     News,
     NewsSummary,
     SectorDaily,
@@ -462,6 +463,52 @@ def test_leading_rows_unknown_group_or_symbol_raise(session: Session) -> None:
             rank=1,
             return_pct=1.0,
             trade_value=1,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def _briefing(market: str, day: date, **values: object) -> MarketBriefing:
+    kst = timezone(timedelta(hours=9))
+    return MarketBriefing(
+        market=market,
+        date=day,
+        body="KOSPI 2,650.12 +0.52%",
+        created_at=datetime(2026, 12, 30, 19, 0, tzinfo=kst),
+        **values,
+    )
+
+
+def test_market_briefing_duplicate_date_raises(session: Session) -> None:
+    # 시장이나 날짜가 다르면 따로 남긴다
+    day = date(2026, 12, 30)
+    session.add_all(
+        [_briefing("KR", day), _briefing("US", day), _briefing("KR", date(2026, 12, 29))]
+    )
+    session.flush()
+    session.expunge_all()
+    session.add(_briefing("KR", day))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_market_briefing_keeps_utc_time_and_optional_ai_text(session: Session) -> None:
+    day = date(2026, 12, 30)
+    session.add_all([_briefing("KR", day), _briefing("US", day, ai_text="지수가 올랐다.")])
+    session.commit()
+    session.expire_all()
+    kr = session.get_one(MarketBriefing, ("KR", day))
+    assert kr.ai_text is None
+    assert kr.created_at == datetime(2026, 12, 30, 10, 0, tzinfo=UTC)
+    assert kr.created_at.tzinfo is UTC
+    assert session.get_one(MarketBriefing, ("US", day)).ai_text == "지수가 올랐다."
+
+
+def test_market_briefing_requires_body(session: Session) -> None:
+    session.add(
+        MarketBriefing(
+            market="KR", date=date(2026, 12, 30), created_at=datetime(2026, 12, 30, tzinfo=UTC)
         )
     )
     with pytest.raises(IntegrityError):

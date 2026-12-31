@@ -9,7 +9,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from alpha_desk import alerts, models, queries, routing, settings
-from alpha_desk.collectors import FormatChange, JobContext
+from alpha_desk.collectors import FormatChange, JobContext, JobResult
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
 from alpha_desk.domain import (
@@ -640,6 +640,90 @@ def test_send_format_changes_failed_channel_returns_note(
 
     assert notes == ("알림 실패: discord(형식 변경)",)
     assert _logs(session) == [("format_changed", "dart:공시:2026-12-24", "telegram")]
+
+
+# --- 증시 브리핑 ---
+
+
+def _briefing_parts(*parts: str) -> dict[str, Message]:
+    """메시지 구분별 브리핑 메시지. 제목이 구분 이름이다."""
+    return {part: Message(title=part, sections=()) for part in parts}
+
+
+def test_send_briefing_sends_both_messages_once_per_channel(
+    session: Session, context: JobContext, channels: tuple[FakeNotifier, FakeNotifier]
+) -> None:
+    telegram, discord = channels
+    parts = _briefing_parts("market", "watch")
+
+    assert alerts.send_briefing(context, Market.KR, DAY, parts, NOW) == JobResult()
+
+    # 시장 브리핑 다음에 관심종목 요약이 간다
+    assert telegram.titles() == discord.titles() == ["market", "watch"]
+    assert _logs(session) == [
+        ("briefing", "KR:2026-12-24:market", "telegram"),
+        ("briefing", "KR:2026-12-24:watch", "telegram"),
+        ("briefing", "KR:2026-12-24:market", "discord"),
+        ("briefing", "KR:2026-12-24:watch", "discord"),
+    ]
+
+    # 같은 날 다시 실행해도 가지 않는다. 다른 시장과 다른 날짜는 따로 간다
+    assert alerts.send_briefing(context, Market.KR, DAY, parts, NOW) == JobResult()
+    assert len(telegram.sent) == 2
+    alerts.send_briefing(context, Market.US, DAY, _briefing_parts("market"), NOW)
+    alerts.send_briefing(context, Market.KR, DAY + dt.timedelta(days=1), parts, NOW)
+    assert telegram.titles()[2:] == ["market", "market", "watch"]
+    assert ("briefing", "US:2026-12-24:market", "discord") in _logs(session)
+
+
+def test_send_briefing_failed_channel_is_failed_target_and_gets_resent(
+    session: Session,
+    context: JobContext,
+    channels: tuple[FakeNotifier, FakeNotifier],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    telegram, discord = channels
+    telegram.error = TemporaryError("telegram", "send", "서버 오류")
+    parts = _briefing_parts("market", "watch")
+
+    with caplog.at_level(logging.WARNING):
+        result = alerts.send_briefing(context, Market.KR, DAY, parts, NOW)
+
+    # 발송 실패가 작업 실패다. 실패 대상은 채널 이름이고 다른 채널은 막지 않는다
+    assert result == JobResult(failed_targets=("telegram",), notes=("알림 실패: telegram(브리핑)",))
+    assert discord.titles() == ["market", "watch"]
+    assert [channel for _, _, channel in _logs(session)] == ["discord", "discord"]
+    assert "브리핑 알림: telegram로 보내지 못했습니다" in caplog.text
+
+    # 다시 실행하면 가지 않은 채널에만 간다
+    telegram.error = None
+    assert alerts.send_briefing(context, Market.KR, DAY, parts, NOW) == JobResult()
+    assert telegram.titles() == ["market", "watch"]
+    assert len(discord.sent) == 2
+
+
+def test_send_briefing_resends_only_unsent_message(
+    session: Session, context: JobContext, channels: tuple[FakeNotifier, FakeNotifier]
+) -> None:
+    telegram, discord = channels
+    alerts.send_briefing(context, Market.KR, DAY, _briefing_parts("market"), NOW)
+
+    # 앞선 실행에서 시장 브리핑만 갔다(관심종목 요약에서 실패했거나 그때는 없었다)
+    alerts.send_briefing(context, Market.KR, DAY, _briefing_parts("market", "watch"), NOW)
+
+    assert telegram.titles() == discord.titles() == ["market", "watch"]
+
+
+def test_send_briefing_without_channels_does_nothing(
+    session: Session, context: JobContext, monkeypatch: pytest.MonkeyPatch, config: Config
+) -> None:
+    unset = FakeNotifier("telegram", available=False)
+    _register(monkeypatch, config, unset)
+
+    result = alerts.send_briefing(context, Market.KR, DAY, _briefing_parts("market"), NOW)
+
+    assert result == JobResult()
+    assert unset.sent == [] and _logs(session) == []
 
 
 # --- 채널 없음, 시험 발송 ---

@@ -146,7 +146,7 @@ class News(Base):
 
 
 class NewsSummary(Base):
-    """AI가 쓴 종목별 뉴스 요약. `date`는 만든 시각의 그 시장 현지 날짜다.
+    """AI가 쓴 종목별 뉴스 요약. `date`는 함께 만든 브리핑의 날짜(`market_briefing.date`)다.
 
     `sentiment`는 `positive`·`negative`·`neutral`, `model`은 쓴 모델 이름이다.
     """
@@ -247,6 +247,22 @@ class LeadingStockDaily(Base):
     rank: Mapped[int]
     return_pct: Mapped[float]
     trade_value: Mapped[int] = mapped_column(BigInteger)
+
+
+class MarketBriefing(Base):
+    """시장 브리핑. `date`는 그 시장 기준 지수의 마지막 일봉 날짜다.
+
+    `body`는 AI 요약 구역을 뺀 시장 브리핑의 글자(서식 없음)다. `ai_text`와 `created_at`은 처음
+    만들 때와 AI 문장을 새로 받았을 때만 적는다(`created_at`이 다음 AI 요약의 뉴스 기준 시각이다).
+    """
+
+    __tablename__ = "market_briefing"
+
+    market: Mapped[str] = mapped_column(primary_key=True)
+    date: Mapped[dt.date] = mapped_column(primary_key=True)
+    body: Mapped[str]
+    ai_text: Mapped[str | None]
+    created_at: Mapped[dt.datetime] = mapped_column(UtcDateTime)
 
 
 class MacroSeries(Base):

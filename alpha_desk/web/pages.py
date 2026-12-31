@@ -112,25 +112,13 @@ def dashboard(
             if (event.date - today).days <= EARNINGS_SOON_DAYS
         },
         "disclosures": queries.market_disclosures(session, selected),
-        "macro_stats": _briefing_macro(session, selected, today),
+        "macro_stats": queries.briefing_macro(session, selected, today),
         "as_of": max(index_dates or watch_dates, default=None),
         # 키가 없어서 일봉을 한 번도 받지 못한 상태. 이유와 할 일을 화면에 적는다
         "kiwoom_missing": not (index_dates or watch_dates)
         and (kiwoom is None or not kiwoom.available()),
     }
     return render(request, session, "dashboard.html", context)
-
-
-def _briefing_macro(session: Session, market: Market, today: dt.date) -> list[queries.MacroStat]:
-    """그 시장의 브리핑에 싣는 거시지표의 최신 값과 변화. 설정 `briefing.macro`의 순서다.
-
-    설정에 적혔지만 없거나 꺼진 지표는 뺀다. 최신 두 값만 쓰므로 최근 값만 읽는다.
-    """
-    codes = settings.get(session, "briefing.macro").get(market, [])
-    by_code = {series.code: series for series in queries.macro_series(session)}
-    chosen = [by_code[code] for code in codes if code in by_code]
-    start = today - dt.timedelta(days=queries.MACRO_STAT_DAYS)
-    return queries.macro_stats(chosen, queries.macro_points(session, chosen, start))
 
 
 @router.get("/macro")

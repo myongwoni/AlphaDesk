@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from alpha_desk import alerts, leading, models, routing, settings
+from alpha_desk import alerts, leading, models, queries, routing, settings
 from alpha_desk.collectors import KST, JobContext, JobResult, sectors
 from alpha_desk.domain import (
     Company,
@@ -107,6 +107,10 @@ class FakeProvider:
         self.calls.append(("investor_flows", code))
         return []
 
+    def market_flow(self, index_code: str, day: dt.date) -> InvestorFlow:
+        # 국내 수집 작업이 종목 수급 다음에 시장 수급을 부른다. 시장 수급은 test_flows에서 본다
+        return InvestorFlow(date=day, foreign_net=0, institution_net=0, individual_net=0)
+
     def sector_groups(self, group_kind: SectorGroupKind) -> list[SectorGroupRef]:
         return [SectorGroupRef(code=code, name=theme[0]) for code, theme in self.themes.items()]
 
@@ -174,7 +178,7 @@ def providers(monkeypatch: pytest.MonkeyPatch) -> dict[str, FakeProvider]:
     factories = [lambda _config, fake=fake: fake for fake in fakes.values()]
     monkeypatch.setattr(routing, "ADAPTER_FACTORIES", factories)
     monkeypatch.setattr(sectors, "_is_intraday", lambda _now: False)
-    monkeypatch.setattr(sectors, "_expected_day", lambda _now: dt.datetime.now(KST).date())
+    monkeypatch.setattr(sectors, "expected_day", lambda _market, _now: dt.datetime.now(KST).date())
     fakes["kiwoom"].themes = {
         "T01": ("조선", 18.0, 45.0, SHIP_MEMBERS),
         "T02": ("방산", 12.0, 30.0, [_member(f"00020{n}", 5.0, 1000) for n in (1, 2, 3)]),
@@ -267,8 +271,8 @@ def test_collect_kr_job_stores_themes_and_judges(
 
     run = _run(context, session, "collect_kr")
 
-    # 지수 2개의 일봉 140건, 테마 4개, 주도 섹터 2줄
-    assert (run.status, run.row_count, run.error_message) == (RunStatus.SUCCESS, 146, None)
+    # 지수 2개의 일봉 140건과 시장 수급 10건(지수마다 5거래일), 테마 4개, 주도 섹터 2줄
+    assert (run.status, run.row_count, run.error_message) == (RunStatus.SUCCESS, 156, None)
     # 수집이 넣은 값(구성 종목 수, 수익률)을 판정이 그대로 읽는다
     assert _leading_sectors(session, Market.KR) == [
         (today, "조선", 1, 100.0, "new", 1),
@@ -343,7 +347,9 @@ def test_collect_kr_job_bars_only_skips_sectors_and_judging(
     scheduler.run_now("collect_kr", bars_only=True)  # 종목 등록 뒤의 실행
 
     run = session.scalars(select(models.CollectRun)).one()
-    assert (run.status, run.row_count, run.error_message) == (RunStatus.SUCCESS, 140, None)
+    # 일봉 140건과 시장 수급 10건. 일봉만 받았다고 이력에 남겨 브리핑이 끝난 수집으로 보지 않는다
+    assert (run.status, run.row_count, run.error_message) == (RunStatus.SUCCESS, 150, "일봉만 수집")
+    assert queries.finished_run_since(session, "collect_kr", run.started_at) is None
     assert set(providers["kiwoom"].asked("daily_bars")) == {"001", "101"}
     assert providers["kiwoom"].asked("sector_snapshot") == []
     assert _count(session, models.SectorGroup) == 25  # 초기 데이터의 미장 그룹뿐이다
@@ -352,6 +358,8 @@ def test_collect_kr_job_bars_only_skips_sectors_and_judging(
     scheduler.run_now("collect_kr")  # 수집 상태 화면의 "지금 실행"은 섹터까지 한다
     assert len(providers["kiwoom"].asked("sector_snapshot")) == 8
     assert _count(session, models.LeadingSectorDaily) == 2
+    full = queries.finished_run_since(session, "collect_kr", run.started_at)
+    assert full is not None and full.id != run.id
 
 
 def test_collect_us_job_bars_only_skips_sectors_and_judging(
@@ -360,7 +368,7 @@ def test_collect_us_job_bars_only_skips_sectors_and_judging(
     Scheduler(context).run_now("collect_us", bars_only=True)
 
     run = session.scalars(select(models.CollectRun)).one()
-    assert (run.status, run.error_message) == (RunStatus.SUCCESS, None)
+    assert (run.status, run.error_message) == (RunStatus.SUCCESS, "일봉만 수집")
     assert _count(session, models.PriceDaily) > 0
     assert _count(session, models.SectorDaily) == 0
     assert _count(session, models.LeadingSectorDaily) == 0
@@ -379,8 +387,9 @@ def test_collect_kr_job_keeps_bar_results_when_periods_setting_is_bad(
     with caplog.at_level(logging.ERROR, logger="alpha_desk.scheduler"):
         run = _run(context, session, "collect_kr")
 
-    # 일봉의 건수와 실패 대상이 남고, 섹터 수집의 오류는 실패 대상과 원인 문구가 된다
-    assert (run.status, run.row_count) == (RunStatus.FAILED, 70)
+    # 일봉의 건수(70)와 실패 대상이 남고, 섹터 수집의 오류는 실패 대상과 원인 문구가 된다.
+    # 일봉을 받은 지수 하나의 시장 수급 5건이 더해진다
+    assert (run.status, run.row_count) == (RunStatus.FAILED, 75)
     first, note = run.error_message.splitlines()
     assert first == "실패한 대상: KR:KOSDAQ, KR:sectors"
     assert note.startswith("섹터 수집 실패: KR (설정 leading.periods는")

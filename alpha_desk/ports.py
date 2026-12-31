@@ -45,6 +45,14 @@ class DailyBarSource(Protocol):
 class InvestorFlowSource(Protocol):
     def investor_flows(self, code: str, start: dt.date, end: dt.date) -> list[InvestorFlow]: ...
 
+    def market_flow(self, index_code: str, day: dt.date) -> InvestorFlow:
+        """그 지수 시장 전체의 `day` 하루 순매수(원). `index_code`는 제공자의 지수 코드다.
+
+        응답에 날짜가 없고 휴장일에는 전 거래일 값이 오므로, 부르는 쪽이 지수의 일봉이 있는 날짜만
+        요청한다.
+        """
+        ...
+
 
 class SectorSource(Protocol):
     def sector_groups(self, group_kind: SectorGroupKind) -> list[SectorGroupRef]: ...

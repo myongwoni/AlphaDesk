@@ -19,7 +19,7 @@ from alpha_desk.domain import (
     SymbolKind,
     TemporaryError,
 )
-from alpha_desk.models import CollectRun, InvestorFlowDaily, Symbol, SymbolCode
+from alpha_desk.models import CollectRun, InvestorFlowDaily, PriceDaily, Symbol, SymbolCode
 from alpha_desk.scheduler import KST, Scheduler
 
 TODAY = dt.date(2026, 12, 24)
@@ -37,6 +37,9 @@ class FakeFlowSource:
         self.errors: dict[str, Exception] = {}
         self.bar_errors: dict[str, Exception] = {}  # 일봉도 함께 실패하게 할 때 쓴다
         self.calls: list[tuple[str, dt.date, dt.date]] = []
+        self.market: dict[tuple[str, dt.date], InvestorFlow] = {}
+        self.market_errors: dict[str, Exception] = {}
+        self.market_calls: list[tuple[str, dt.date]] = []
         self._available = available
 
     def available(self) -> bool:
@@ -58,6 +61,18 @@ class FakeFlowSource:
         if code in self.errors:
             raise self.errors[code]
         return [flow for flow in self.flows.get(code, []) if start <= flow.date <= end]
+
+    def market_flow(self, index_code: str, day: dt.date) -> InvestorFlow:
+        """시장 수급. 정해 둔 값이 없으면 날짜로 만든 값을 준다."""
+        self.market_calls.append((index_code, day))
+        if index_code in self.market_errors:
+            raise self.market_errors[index_code]
+        return self.market.get((index_code, day), _market_flow(day))
+
+
+def _market_flow(day: dt.date, foreign: int | None = None) -> InvestorFlow:
+    foreign = day.day * 100_000_000 if foreign is None else foreign
+    return InvestorFlow(date=day, foreign_net=foreign, institution_net=-foreign, individual_net=0)
 
 
 def _flows(count: int, end: dt.date = TODAY) -> list[InvestorFlow]:
@@ -103,6 +118,22 @@ def _add_symbol(
     session.add(symbol)
     session.commit()
     return symbol.id
+
+
+def _add_index(session: Session, code: str, provider_code: str, days: list[dt.date]) -> int:
+    """국내 지수와 키움 코드, 그 지수의 일봉(`days`)을 넣는다."""
+    symbol_id = _add_symbol(session, code, kind=SymbolKind.INDEX, is_watch=False)
+    session.add(SymbolCode(symbol_id=symbol_id, adapter="kiwoom", code=provider_code))
+    _add_bars(session, symbol_id, days)
+    return symbol_id
+
+
+def _add_bars(session: Session, symbol_id: int, days: list[dt.date]) -> None:
+    session.add_all(
+        PriceDaily(symbol_id=symbol_id, date=day, open=1.0, high=1.0, low=1.0, close=1.0, volume=1)
+        for day in days
+    )
+    session.commit()
 
 
 def _stored(session: Session, symbol_id: int) -> list[InvestorFlowDaily]:
@@ -314,6 +345,136 @@ def test_collect_unexpected_exception_is_not_swallowed(
 
     with pytest.raises(RuntimeError):
         flows.collect(context, TODAY)
+
+
+# --- 시장 수급: 지수의 일봉이 있는 날짜만 하루씩 받는다 ---
+
+# 12-15(화)부터 12-24(목)까지의 거래일. 12-21(월)은 휴장이라 일봉이 없다
+BAR_DAYS = [dt.date(2026, 12, day) for day in (15, 16, 17, 18, 22, 23, 24)]
+
+
+def test_collect_market_first_load_asks_last_five_bar_days_only(
+    monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
+) -> None:
+    kiwoom = FakeFlowSource("kiwoom", {"005930": _flows(2)})
+    _register(monkeypatch, config, kiwoom)
+    _add_symbol(session, "005930")
+    kospi = _add_index(session, "KOSPI", "001", BAR_DAYS)
+    kosdaq = _add_index(session, "KOSDAQ", "101", BAR_DAYS[-2:])
+    _add_index(session, "KRX300", "300", [])  # 일봉이 없는 지수는 부르지 않는다
+
+    result = flows.collect(context, TODAY)
+
+    # 종목 수급 2건 뒤에 시장 수급 5건과 2건. 휴장일(12-21)과 주말은 부르지 않는다
+    assert result == JobResult(row_count=9, adapters=("kiwoom",))
+    assert kiwoom.market_calls == [("001", day) for day in BAR_DAYS[-5:]] + [
+        ("101", day) for day in BAR_DAYS[-2:]
+    ]
+    rows = _stored(session, kospi)
+    assert [row.date for row in rows] == BAR_DAYS[-5:]
+    assert (rows[-1].foreign_net, rows[-1].institution_net, rows[-1].individual_net) == (
+        2_400_000_000,
+        -2_400_000_000,
+        0,
+    )
+    assert [row.date for row in _stored(session, kosdaq)] == BAR_DAYS[-2:]
+
+
+def test_collect_market_skips_inactive_index(
+    monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
+) -> None:
+    kiwoom = FakeFlowSource("kiwoom", {})
+    _register(monkeypatch, config, kiwoom)
+    _add_index(session, "KOSPI", "001", BAR_DAYS[-1:])
+    off = _add_symbol(session, "KOSDAQ", kind=SymbolKind.INDEX, is_watch=False, is_active=False)
+    session.add(SymbolCode(symbol_id=off, adapter="kiwoom", code="101"))
+    _add_bars(session, off, BAR_DAYS[-1:])
+
+    result = flows.collect(context, TODAY)
+
+    # 꺼진 지수는 일봉이 남아 있어도 받지 않는다
+    assert kiwoom.market_calls == [("001", BAR_DAYS[-1])]
+    assert result.row_count == 1 and _stored(session, off) == []
+
+
+def test_collect_market_rerun_overwrites_last_stored_day_without_adding_rows(
+    monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
+) -> None:
+    kiwoom = FakeFlowSource("kiwoom", {})
+    _register(monkeypatch, config, kiwoom)
+    kospi = _add_index(session, "KOSPI", "001", BAR_DAYS)
+    flows.collect(context, TODAY)
+    kiwoom.market_calls.clear()
+    # 마지막 저장일의 값은 장중에 받은 잠정치였고, 확정치가 다르게 온다
+    kiwoom.market[("001", BAR_DAYS[-1])] = _market_flow(BAR_DAYS[-1], foreign=777)
+
+    result = flows.collect(context, TODAY)
+
+    assert result == JobResult(row_count=1, adapters=("kiwoom",))
+    assert kiwoom.market_calls == [("001", BAR_DAYS[-1])]
+    rows = _stored(session, kospi)
+    assert len(rows) == 5 and rows[-1].foreign_net == 777
+
+
+def test_collect_market_incremental_asks_from_last_stored_day_to_last_bar(
+    monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
+) -> None:
+    kiwoom = FakeFlowSource("kiwoom", {})
+    _register(monkeypatch, config, kiwoom)
+    kospi = _add_index(session, "KOSPI", "001", BAR_DAYS)
+    flows.collect(context, TODAY)
+    kiwoom.market_calls.clear()
+    new_days = [dt.date(2026, 12, 28), dt.date(2026, 12, 29)]  # 주말을 건너뛴 새 일봉
+    _add_bars(session, kospi, new_days)
+
+    result = flows.collect(context, dt.date(2026, 12, 29))
+
+    assert result == JobResult(row_count=3, adapters=("kiwoom",))
+    assert kiwoom.market_calls == [("001", day) for day in [BAR_DAYS[-1], *new_days]]
+    assert [row.date for row in _stored(session, kospi)] == BAR_DAYS[-5:] + new_days
+
+
+def test_collect_market_one_index_failure_keeps_the_rest_going(
+    monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
+) -> None:
+    kiwoom = FakeFlowSource("kiwoom", {})
+    kiwoom.market_errors["001"] = TemporaryError("kiwoom", "market_flow", "HTTP 429")
+    _register(monkeypatch, config, kiwoom)
+    kospi = _add_index(session, "KOSPI", "001", BAR_DAYS)
+    kosdaq = _add_index(session, "KOSDAQ", "101", BAR_DAYS)
+
+    result = flows.collect(context, TODAY)
+
+    # 지수 일봉의 실패(`KR:KOSPI`)와 구별되는 대상으로 남는다
+    assert result == JobResult(
+        row_count=5,
+        failed_targets=("KR:flow:KOSPI",),
+        adapters=("kiwoom",),
+        error_kind=ErrorKind.TEMPORARY,
+    )
+    assert _stored(session, kospi) == []
+    assert len(_stored(session, kosdaq)) == 5
+
+
+def test_collect_market_format_change_keeps_raw_response(
+    monkeypatch: pytest.MonkeyPatch, config: Config, context: JobContext, session: Session
+) -> None:
+    kiwoom = FakeFlowSource("kiwoom", {})
+    kiwoom.market_errors["101"] = FormatChangedError(
+        "kiwoom", "market_flow", "첫 행이 시장 종합이 아닙니다", raw_response="원본"
+    )
+    _register(monkeypatch, config, kiwoom)
+    _add_index(session, "KOSDAQ", "101", BAR_DAYS)
+
+    result = flows.collect(context, TODAY)
+
+    assert result == JobResult(
+        failed_targets=("KR:flow:KOSDAQ",),
+        adapters=("kiwoom",),
+        error_kind=ErrorKind.FORMAT_CHANGED,
+        raw_response="원본",
+        format_changes=(FormatChange("kiwoom", "첫 행이 시장 종합이 아닙니다"),),
+    )
 
 
 def test_collect_kr_job_collects_flows_after_prices(

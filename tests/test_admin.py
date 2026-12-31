@@ -760,8 +760,8 @@ def test_news_jobs_and_adapters_are_listed_and_values_are_hidden(
         page = client.get("/admin/collect").text
     for name, label, schedule in (
         ("news", "뉴스", "매일 07:00, 12:00, 18:00"),
-        ("briefing_kr", "국장 뉴스 요약", "mon-fri 19:00"),
-        ("briefing_us", "미장 뉴스 요약", "tue-sat 08:00"),
+        ("briefing_kr", "국장 브리핑", "mon-fri 19:00"),
+        ("briefing_us", "미장 브리핑", "tue-sat 08:00"),
     ):
         assert f'<tr data-job="{name}">' in page and f"<td>{label}</td>" in page
         assert f"<td>{schedule}</td>" in page

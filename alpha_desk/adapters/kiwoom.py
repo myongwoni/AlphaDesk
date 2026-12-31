@@ -37,11 +37,14 @@ KR_CHART_PATH = "/api/dostk/chart"
 KR_STOCK_INFO_PATH = "/api/dostk/stkinfo"
 US_CHART_PATH = "/api/us/chart"
 THEME_PATH = "/api/dostk/thme"  # 인포스탁 테마
+MARKET_FLOW_PATH = "/api/dostk/sect"  # 업종별 투자자 순매수. 첫 행이 시장 종합이다
 
 MIN_INTERVAL = 0.5  # 모든 API의 호출 간격(초)
 TOKEN_MARGIN = dt.timedelta(minutes=5)  # 만료 이만큼 전에 토큰을 다시 받는다
 KST = dt.timezone(dt.timedelta(hours=9))  # 토큰 만료 시각(`expires_dt`)의 시간대
 MILLION = 1_000_000  # 거래대금과 수급 금액은 백만원 단위로 온다
+HUNDRED_MILLION = 100_000_000  # 시장 수급 금액은 억원 단위로 온다
+FLOW_MARKETS = {"001": "0", "101": "1"}  # 지수 코드 → 시장 수급의 `mrkt_tp`(코스피, 코스닥)
 US_EXCHANGES = ("ND", "NY", "NA")  # 나스닥, 뉴욕, 아멕스
 CHECK_CODE = "005930"
 MAX_THEME_PAGES = 10  # 테마 연속 조회의 상한(1쪽 20행). 관측한 최대는 5쪽이다
@@ -175,6 +178,20 @@ def _flow(row: dict[str, Any]) -> InvestorFlow:
     )
 
 
+def _market_flow(row: dict[str, Any], index_code: str, day: dt.date) -> InvestorFlow:
+    """시장 종합 행(억원 → 원). 응답에 날짜가 없어 요청한 날짜를 쓴다."""
+    # 종합 행의 코드는 통합 조회면 `001_AL`, KRX만 조회하면 `001`이다
+    code = _text(row, "inds_cd")
+    if code.partition("_")[0] != index_code:
+        raise ValueError(f"첫 행이 {index_code}의 시장 종합이 아닙니다: inds_cd {code!r}")
+    return InvestorFlow(
+        date=day,
+        foreign_net=_integer(row, "frgnr_netprps") * HUNDRED_MILLION,
+        institution_net=_integer(row, "orgn_netprps") * HUNDRED_MILLION,
+        individual_net=_integer(row, "ind_netprps") * HUNDRED_MILLION,
+    )
+
+
 def _theme_group(row: dict[str, Any]) -> SectorGroupRef:
     return SectorGroupRef(code=_text(row, "code"), name=_text(row, "name"))
 
@@ -203,7 +220,7 @@ def _is_blank(row: object) -> bool:
 
 
 class KiwoomAdapter:
-    """일봉(국내 전체, 미국 종목·ETF), 수급, 섹터(인포스탁 테마)."""
+    """일봉(국내 전체, 미국 종목·ETF), 수급(종목, 시장 전체), 섹터(인포스탁 테마)."""
 
     name = "kiwoom"
 
@@ -313,6 +330,29 @@ class KiwoomAdapter:
             start,
             end,
         )
+
+    def market_flow(self, index_code: str, day: dt.date) -> InvestorFlow:
+        """시장 전체(코스피·코스닥)의 하루 순매수 금액(원). 통합 거래소 기준이다.
+
+        휴장일을 물으면 전 거래일 값이 오므로, 부르는 쪽이 거래일만 넘긴다.
+        """
+        operation = "market_flow"
+        market_type = FLOW_MARKETS.get(index_code)
+        if market_type is None:
+            raise NotSupportedError(self.name, operation, f"지원하지 않는 지수: {index_code!r}")
+        # 금액(0: 종목 수급 `ka10059`와 값이 반대다), 통합(3)
+        body = {
+            "mrkt_tp": market_type,
+            "amt_qty_tp": "0",
+            "base_dt": f"{day:%Y%m%d}",
+            "stex_tp": "3",
+        }
+        rows, *_ = self._page(operation, "ka10051", MARKET_FLOW_PATH, body, "inds_netprps", None)
+        if not rows:
+            raise FormatChangedError(
+                self.name, operation, f"{index_code}의 시장 수급이 비어 있습니다"
+            )
+        return self._parse(operation, lambda row: _market_flow(row, index_code, day), rows[0])
 
     def sector_groups(self, group_kind: SectorGroupKind) -> list[SectorGroupRef]:
         """인포스탁 테마 목록. 다른 종류의 그룹은 주지 않는다."""

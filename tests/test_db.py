@@ -193,8 +193,8 @@ def test_revision_0008_downgrades_and_upgrades(config: Config, engine: Engine) -
         return set(inspect(engine).get_table_names())
 
     assert set(m7a_columns) <= tables()
-    assert "market_briefing" not in tables()
     command.downgrade(alembic_config, "0007")
+    assert "market_briefing" not in tables()
     assert not set(m7a_columns) & tables()
     assert {"news", "news_summary"} <= tables()
     command.upgrade(alembic_config, "head")
@@ -223,3 +223,32 @@ def test_revision_0008_downgrades_and_upgrades(config: Config, engine: Engine) -
     for table in ("sector_member", "sector_daily", "leading_stock_daily"):
         types = {column["name"]: column["type"] for column in inspector.get_columns(table)}
         assert str(types["trade_value"]) == "BIGINT"
+
+
+def test_revision_0009_downgrades_and_upgrades(config: Config, engine: Engine) -> None:
+    alembic_config = AlembicConfig("alembic.ini")
+    alembic_config.attributes["config"] = config
+
+    def tables() -> set[str]:
+        return set(inspect(engine).get_table_names())
+
+    assert "market_briefing" in tables()
+    command.downgrade(alembic_config, "0008")
+    assert "market_briefing" not in tables()
+    assert {"sector_group", "leading_stock_daily"} <= tables()
+    command.upgrade(alembic_config, "head")
+    inspector = inspect(engine)
+    columns = inspector.get_columns("market_briefing")
+    assert [column["name"] for column in columns] == [
+        "market",
+        "date",
+        "body",
+        "ai_text",
+        "created_at",
+    ]
+    assert inspector.get_pk_constraint("market_briefing")["constrained_columns"] == [
+        "market",
+        "date",
+    ]
+    # "(선택)" 컬럼만 비울 수 있다
+    assert {column["name"] for column in columns if column["nullable"]} == {"ai_text"}

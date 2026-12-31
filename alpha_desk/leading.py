@@ -76,7 +76,26 @@ class StockRow:
     trade_value: int  # 당일 거래대금
 
 
+@dataclass(frozen=True)
+class StrongSector:
+    """당일 강세 섹터 한 줄."""
+
+    group_id: int
+    name: str
+    change_pct: float  # 일간 등락률(%)
+    is_leading: bool  # 그 날짜의 주도 섹터(신규·유지)인지
+
+
 # --- 판정 규칙(순수 함수) ---
+
+
+def is_target(row: GroupRow, rules: Rules) -> bool:
+    """판정 대상인지. 테마는 구성 종목이 `min_members`개 이상이어야 한다.
+
+    모든 기간의 수익률이 있는 켜진 그룹이라는 조건은 `GroupRow`를 만들 때 이미 걸렀다.
+    주도 섹터 판정과 당일 강세 섹터가 함께 쓴다.
+    """
+    return row.kind != SectorGroupKind.THEME or (row.member_count or 0) >= rules.min_members
 
 
 def _scores(targets: Sequence[GroupRow]) -> dict[int, float]:
@@ -119,12 +138,8 @@ def judge_day(
     `index_returns`는 `rows`의 수익률과 같은 순서의 지수 기간 수익률, `members`는 그룹의 구성
     종목, `previous`는 전 거래일 주도 섹터의 연속 일수다(첫날은 비어 있다).
     """
-    # 1. 대상: 테마는 구성 종목이 `min_members`개 이상이어야 한다
-    targets = [
-        row
-        for row in rows
-        if row.kind != SectorGroupKind.THEME or (row.member_count or 0) >= rules.min_members
-    ]
+    # 1. 대상
+    targets = [row for row in rows if is_target(row, rules)]
     # 2. 점수. 동점은 첫 기간(20일) 수익률이 높은 쪽이 앞선다(그것도 같으면 id순)
     scores = _scores(targets)
 
@@ -287,6 +302,46 @@ def _group_rows(
                 )
             )
     return rows
+
+
+def strong_sectors(session: Session, market: Market, day: dt.date) -> list[StrongSector]:
+    """그 날짜의 당일 강세 섹터. 판정 대상 가운데 오른 그룹의 일간 등락률 상위 `strong.top_n`개다.
+
+    등락률이 같으면 id순이다. 그 날짜의 일간 값이 없는 그룹과 오르지 않은(등락률 0 이하) 그룹은
+    빠지고, 남는 것이 없으면 빈 목록이다.
+    """
+    rules = load_rules(session)
+    groups = {
+        group.id: group
+        for group in session.scalars(
+            select(SectorGroup).where(SectorGroup.market == market, SectorGroup.is_active)
+        )
+    }
+    kinds = {group_id: group.kind for group_id, group in groups.items()}
+    targets = [
+        row.group_id
+        for row in _group_rows(session, kinds, rules, [day]).get(day, [])
+        if is_target(row, rules)
+    ]
+    changes = session.execute(
+        select(SectorDaily.group_id, SectorDaily.change_pct).where(
+            SectorDaily.group_id.in_(targets), SectorDaily.date == day, SectorDaily.change_pct > 0
+        )
+    ).all()
+    leaders = set(
+        session.scalars(
+            select(LeadingSectorDaily.group_id).where(
+                LeadingSectorDaily.market == market,
+                LeadingSectorDaily.date == day,
+                LeadingSectorDaily.status != LeadingStatus.EXIT,
+            )
+        )
+    )
+    top = sorted(changes, key=lambda row: (-row.change_pct, row.group_id))
+    return [
+        StrongSector(group_id, groups[group_id].name, change_pct, group_id in leaders)
+        for group_id, change_pct in top[: settings.get(session, "strong.top_n")]
+    ]
 
 
 class _Bars:

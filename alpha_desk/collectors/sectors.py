@@ -17,6 +17,7 @@ from alpha_desk.collectors import (
     JobContext,
     JobResult,
     blocks_adapter,
+    expected_day,
     format_changes_from,
     merge_results,
     trailing_return,
@@ -103,14 +104,6 @@ def _is_intraday(now: dt.datetime) -> bool:
     return local.weekday() < 5 and INTRADAY_START_HOUR <= local.hour < INTRADAY_END_HOUR
 
 
-def _expected_day(now: dt.datetime) -> dt.date:
-    """지금 받는 테마 값의 거래일. 한국시간 16시에 날이 바뀌고, 주말이면 앞선 금요일이다."""
-    day = (now.astimezone(KST) - dt.timedelta(hours=INTRADAY_END_HOUR)).date()
-    while day.weekday() >= 5:
-        day -= dt.timedelta(days=1)
-    return day
-
-
 # ---- 테마 ----
 
 
@@ -134,7 +127,8 @@ def _collect_themes(
     if _is_intraday(now):
         logger.info("테마 %s 건너뜀: 장중입니다", market)
         return JobResult()
-    expected = _expected_day(now)
+    # 지금 받는 테마 값의 거래일이다
+    expected = expected_day(market, now)
     if day != expected:
         # 지수 일봉이 오늘 치가 아니면 오늘 값이 지난 날짜로 저장된다. 휴장일에는 정상이다
         note = f"{THEME_SKIP_PREFIX}{market} (지수 일봉 {day:%y/%m/%d}, 기대 {expected:%y/%m/%d})"

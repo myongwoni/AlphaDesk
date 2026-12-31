@@ -16,7 +16,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from alpha_desk import alerts, briefing, leading, routing, settings
+from alpha_desk import alerts, briefing, leading, queries, routing, settings
 from alpha_desk.collectors import (
     KST,
     JobContext,
@@ -38,9 +38,13 @@ from alpha_desk.models import CollectRun, News
 logger = logging.getLogger(__name__)
 
 SHUTDOWN_WAIT_SECONDS = 30
+COLLECT_WAIT_SECONDS = 30 * 60  # 브리핑이 돌고 있는 수집을 기다리는 상한
+COLLECT_POLL_SECONDS = 5
 STALE_RUN_MESSAGE = "이전 실행이 중단됨"
 ALERT_ERROR_NOTE = "알림 실패: 내부 오류"
 SECTORS_SKIP_PREFIX = "섹터 수집·판정 안 함: "
+# 일봉만 받은 실행의 표시. 브리핑이 이 줄이 있는 실행을 끝난 수집으로 보지 않는다
+BARS_ONLY = JobResult(notes=(queries.BARS_ONLY_NOTE,))
 
 
 @dataclass(frozen=True)
@@ -95,6 +99,9 @@ class Job:
     # `JobContext`를 받는다. 즉시 실행(`run_now`)이 넘기는 인자가 있으면 키워드로 더 받는다
     func: Callable[..., JobResult]
     schedule: Schedule
+    # 먼저 끝나 있어야 하는 수집 작업의 이름(브리핑). 있으면 작업 함수가 그 수집을 기다리거나
+    # 실행하는 함수를 `collect=` 인자로 받는다(`Scheduler.wait_or_run`)
+    collects: str | None = None
 
 
 def delete_old_runs(session: Session, days: int, now: dt.datetime) -> int:
@@ -195,23 +202,25 @@ def _sector_step_failed(market: Market, target: str, step: str, error: Exception
 def collect_kr(context: JobContext, bars_only: bool = False) -> JobResult:
     """국내 수집. 단계를 차례로 실행하고 결과를 합친다. 급등락 알림은 일봉 바로 뒤에 보낸다.
 
-    `bars_only`이면 일봉과 수급만 받고 섹터 수집과 판정은 하지 않는다(종목 등록 뒤).
+    `bars_only`이면 일봉과 수급만 받고 섹터 수집과 판정은 하지 않는다(종목 등록 뒤). 그런 실행은
+    이력에 `일봉만 수집` 한 줄을 남긴다.
     """
     bars = _collect_bars(context, Market.KR)
     investor_flows = flows.collect(context, dt.datetime.now(KST).date())
     if bars_only:
-        return merge_results(bars, investor_flows)
+        return merge_results(bars, investor_flows, BARS_ONLY)
     return merge_results(bars, investor_flows, _collect_sectors(context, Market.KR, bars))
 
 
 def collect_us(context: JobContext, bars_only: bool = False) -> JobResult:
     """미국 수집. 한국시간 아침에 실행하므로 요청 종료일은 한국시간 오늘이면 충분하다.
 
-    `bars_only`이면 일봉만 받고 섹터 수집과 판정은 하지 않는다(종목 등록 뒤).
+    `bars_only`이면 일봉만 받고 섹터 수집과 판정은 하지 않는다(종목 등록 뒤). 그런 실행은 이력에
+    `일봉만 수집` 한 줄을 남긴다.
     """
     bars = _collect_bars(context, Market.US)
     if bars_only:
-        return bars
+        return merge_results(bars, BARS_ONLY)
     return merge_results(bars, _collect_sectors(context, Market.US, bars))
 
 
@@ -245,19 +254,23 @@ def collect_news(context: JobContext) -> JobResult:
     return news.collect(context, dt.datetime.now(dt.UTC))
 
 
-def _summarize_news(context: JobContext, market: Market) -> JobResult:
-    """그 시장의 뉴스를 AI로 요약한다. AI 어댑터가 없거나 미설정이면 건너뛴다."""
-    return briefing.summarize_news(context, market, dt.datetime.now(dt.UTC), routing.text_writer())
+def _briefing(context: JobContext, market: Market, collect: Callable[[], bool | None]) -> JobResult:
+    """그 시장의 브리핑을 만들어 저장하고 보낸다. 발송 실패도 이 작업의 실패다."""
+    made = briefing.make(context, market, dt.datetime.now(dt.UTC), routing.text_writer(), collect)
+    if made.day is None:
+        return made.result
+    sent = alerts.send_briefing(context, market, made.day, made.messages, dt.datetime.now(dt.UTC))
+    return merge_results(made.result, sent)
 
 
-def briefing_kr(context: JobContext) -> JobResult:
-    """국장 뉴스 요약. 장 마감 뒤 저녁 뉴스 수집(18:00) 다음에 만든다."""
-    return _summarize_news(context, Market.KR)
+def briefing_kr(context: JobContext, collect: Callable[[], bool | None]) -> JobResult:
+    """국장 브리핑. 장 마감 뒤 수집과 저녁 뉴스 수집(18:00) 다음에 만든다."""
+    return _briefing(context, Market.KR, collect)
 
 
-def briefing_us(context: JobContext) -> JobResult:
-    """미장 뉴스 요약. 미국 장이 끝난 한국시간 아침, 뉴스 수집(07:00) 다음에 만든다."""
-    return _summarize_news(context, Market.US)
+def briefing_us(context: JobContext, collect: Callable[[], bool | None]) -> JobResult:
+    """미장 브리핑. 미국 장이 끝난 한국시간 아침, 수집(07:30)과 뉴스 수집(07:00) 다음에 만든다."""
+    return _briefing(context, Market.US, collect)
 
 
 JOBS: tuple[Job, ...] = (
@@ -277,9 +290,20 @@ JOBS: tuple[Job, ...] = (
     Job("macro", "거시지표", collect_macro, Schedule((dt.time(7, 30), dt.time(18, 0)))),
     Job("events", "이벤트", collect_events, Schedule(dt.time(7, 0))),
     Job("news", "뉴스", collect_news, Schedule((dt.time(7, 0), dt.time(12, 0), dt.time(18, 0)))),
-    # 이름은 `briefing.BRIEFING_JOBS`와 같아야 한다(요약이 마지막 성공 시각을 이 이름으로 찾는다)
-    Job("briefing_kr", "국장 뉴스 요약", briefing_kr, Schedule(dt.time(19, 0), "mon-fri")),
-    Job("briefing_us", "미장 뉴스 요약", briefing_us, Schedule(dt.time(8, 0), "tue-sat")),
+    Job(
+        "briefing_kr",
+        "국장 브리핑",
+        briefing_kr,
+        Schedule(dt.time(19, 0), "mon-fri"),
+        collects="collect_kr",
+    ),
+    Job(
+        "briefing_us",
+        "미장 브리핑",
+        briefing_us,
+        Schedule(dt.time(8, 0), "tue-sat"),
+        collects="collect_us",
+    ),
     Job("cleanup", "이력·뉴스 정리", cleanup, Schedule(dt.time(4, 0))),
 )
 
@@ -302,8 +326,16 @@ def fail_stale_runs(session: Session, now: dt.datetime) -> int:
 class Scheduler:
     """작업 표의 작업을 일정대로, 또는 요청받은 즉시 실행하고 수집 이력을 남긴다."""
 
-    def __init__(self, context: JobContext, jobs: Sequence[Job] = JOBS) -> None:
+    def __init__(
+        self,
+        context: JobContext,
+        jobs: Sequence[Job] = JOBS,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """`sleep`과 `clock`(초 단위의 단조 시계)은 수집을 기다릴 때 쓴다. 테스트가 바꿔 넣는다."""
         self._context = context
+        self._sleep, self._clock = sleep, clock
         self.jobs: dict[str, Job] = {job.name: job for job in jobs}
         # 같은 작업의 동시 실행을 막는 프로세스 안의 잠금
         self._locks: dict[str, threading.Lock] = {name: threading.Lock() for name in self.jobs}
@@ -340,6 +372,27 @@ class Scheduler:
             # 이력 기록이 실패해 예외가 나가는 길에서도 받아 둔 요청을 남기지 않는다
             self._run_requested(name)
         return True
+
+    def wait_or_run(self, name: str, deadline: float | None = None) -> bool | None:
+        """수집 작업이 돌고 있으면 끝나기를 기다리고, 아니면 한 번 실행한다.
+
+        실행했으면 참, 기다려서 끝났으면 거짓, 그만뒀으면 `None`이다. 브리핑이 수집을 확인할 때
+        쓴다. 실행은 `run_job`을 거쳐 잠금과 이력을 지킨다. 기다리는 것은 `deadline`(`clock`의
+        시각. 주지 않으면 지금부터 `COLLECT_WAIT_SECONDS` 뒤)까지이고, 그때까지 끝나지 않거나
+        종료를 시작했으면 그만둔다.
+        """
+        if self._stopping:
+            return None
+        if self.run_job(name):
+            return True
+        if deadline is None:
+            deadline = self._clock() + COLLECT_WAIT_SECONDS
+        while self._locks[name].locked():
+            if self._stopping or self._clock() >= deadline:
+                logger.warning("작업 %s: 끝나기를 기다리다 그만둠", name)
+                return None
+            self._sleep(COLLECT_POLL_SECONDS)
+        return False
 
     def run_now(self, name: str, **options: Any) -> None:
         """즉시 실행한다. 스케줄러가 켜져 있으면 백그라운드에 맡기고, 아니면 그 자리에서 한다.
@@ -389,6 +442,11 @@ class Scheduler:
         name = job.name
         try:
             run_id = self._record_start(name)
+            if job.collects is not None:
+                collects = job.collects
+                # 이 실행이 수집을 여러 번 기다려도 합쳐서 상한을 넘지 않게 끝 시각을 함께 쓴다
+                deadline = self._clock() + COLLECT_WAIT_SECONDS
+                options = {**options, "collect": lambda: self.wait_or_run(collects, deadline)}
             try:
                 result = job.func(self._context, **options)
             except Exception as exc:  # 작업 실행 틀은 모든 예외를 이력에 남기고 삼킨다

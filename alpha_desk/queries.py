@@ -8,10 +8,13 @@ from dataclasses import dataclass, replace
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from alpha_desk import settings
 from alpha_desk.domain import (
     Account,
     EventCategory,
     FiscalPeriod,
+    Importance,
+    LeadingStatus,
     LoadStatus,
     MacroDisplay,
     MacroFrequency,
@@ -26,17 +29,24 @@ from alpha_desk.models import (
     Event,
     Financial,
     InvestorFlowDaily,
+    LeadingSectorDaily,
+    LeadingStockDaily,
     MacroSeries,
     MacroValue,
+    MarketBriefing,
     News,
     NewsSummary,
     PriceDaily,
+    SectorGroup,
+    SectorReturn,
     Symbol,
 )
 
 # 시장별 수집 작업의 이름. 작업 표(`scheduler.JOBS`)의 이름과 같다
 COLLECT_JOBS = {Market.KR: "collect_kr", Market.US: "collect_us"}
 FAILED_TARGETS_PREFIX = "실패한 대상: "
+# 일봉만 받은 수집(종목 등록 뒤)이 수집 이력에 남기는 한 줄. 섹터 수집과 판정을 하지 않은 실행이다
+BARS_ONLY_NOTE = "일봉만 수집"
 # 거래량 배수의 분모로 쓰는 거래일 수. 최신 봉은 평균에 넣지 않는다
 VOLUME_AVERAGE_DAYS = 20
 # 기간 수익률의 거래일 수. 최신 종가를 이만큼 앞선 거래일의 종가와 견준다
@@ -148,6 +158,29 @@ class Earnings:
     rows: list[EarningsRow]
     currency: str | None = None
     annual: bool = False  # 분기 줄이 하나도 없어 연간 줄을 실은 경우
+
+
+@dataclass(frozen=True)
+class LeadingSector:
+    """그 날짜의 주도 섹터 한 줄. 이탈한 그룹은 여기에 담지 않는다."""
+
+    group_id: int
+    name: str
+    rank: int
+    status: str  # `LeadingStatus`의 `new`·`keep`
+    streak_days: int
+    returns: dict[int, float]  # 기간(거래일)별 수익률(%). 그 날짜에 저장된 기간만 있다
+
+
+@dataclass(frozen=True)
+class LeadingStock:
+    """그 날짜의 주도주 한 줄. `trade_value`는 `currency`의 금액이다(국장 원, 미장 달러)."""
+
+    symbol_id: int
+    name: str
+    return_pct: float  # 20일 수익률(%)
+    trade_value: int
+    currency: str
 
 
 def watchlist(session: Session, market: Market) -> list[Symbol]:
@@ -272,17 +305,21 @@ def load_states(
 
 
 def recent_bars(
-    session: Session, symbol_ids: Collection[int], limit: int
+    session: Session, symbol_ids: Collection[int], limit: int, day: dt.date | None = None
 ) -> dict[int, list[PriceDaily]]:
-    """종목별 최근 일봉 `limit`개. 최신 봉이 맨 앞이며 일봉이 없는 종목은 빠진다."""
+    """종목별 최근 일봉 `limit`개. 최신 봉이 맨 앞이며 일봉이 없는 종목은 빠진다.
+
+    `day`를 주면 그 날짜까지의 일봉만 본다.
+    """
     rank = (
         func.row_number()
         .over(partition_by=PriceDaily.symbol_id, order_by=PriceDaily.date.desc())
         .label("rank")
     )
+    until = [] if day is None else [PriceDaily.date <= day]
     ranked = (
         select(PriceDaily.symbol_id, PriceDaily.date, rank)
-        .where(PriceDaily.symbol_id.in_(symbol_ids))
+        .where(PriceDaily.symbol_id.in_(symbol_ids), *until)
         .subquery()
     )
     rows = session.scalars(
@@ -322,14 +359,18 @@ def recent_flows(
     return list(rows)[::-1]
 
 
-def last_flows(session: Session, symbol_ids: Collection[int]) -> dict[int, InvestorFlowDaily]:
+def last_flows(
+    session: Session, symbol_ids: Collection[int], day: dt.date | None = None
+) -> dict[int, InvestorFlowDaily]:
     """종목별 최신 일봉과 같은 날짜의 수급 행. 그 날짜의 수급이 없는 종목은 빠진다.
 
-    종가와 수급이 서로 다른 날의 값으로 한 줄에 놓이지 않게 한다.
+    종가와 수급이 서로 다른 날의 값으로 한 줄에 놓이지 않게 한다. `day`를 주면 그 날짜까지의
+    일봉 가운데 최신 것을 본다.
     """
+    until = [] if day is None else [PriceDaily.date <= day]
     latest = (
         select(PriceDaily.symbol_id, func.max(PriceDaily.date).label("date"))
-        .where(PriceDaily.symbol_id.in_(symbol_ids))
+        .where(PriceDaily.symbol_id.in_(symbol_ids), *until)
         .group_by(PriceDaily.symbol_id)
         .subquery()
     )
@@ -343,14 +384,18 @@ def last_flows(session: Session, symbol_ids: Collection[int]) -> dict[int, Inves
     return {flow.symbol_id: flow for flow in rows}
 
 
-def quotes(session: Session, symbols: Collection[Symbol]) -> list[Quote]:
+def quotes(
+    session: Session, symbols: Collection[Symbol], day: dt.date | None = None
+) -> list[Quote]:
     """종목별 최신 시세 요약. 받은 종목의 순서를 지킨다.
 
-    종목마다 조회하지 않도록 일봉과 수급을 한 번씩만 가져와 여기서 계산한다.
+    종목마다 조회하지 않도록 일봉과 수급을 한 번씩만 가져와 여기서 계산한다. `day`를 주면 그
+    날짜까지의 일봉으로 만든다(지난 브리핑). 그 날짜의 일봉이 없는 종목은 앞선 봉의 요약이므로
+    `Quote.date`로 가린다.
     """
     symbol_ids = [symbol.id for symbol in symbols]
-    bars = recent_bars(session, symbol_ids, max(VOLUME_AVERAGE_DAYS, RETURN_DAYS) + 1)
-    flows = last_flows(session, symbol_ids)
+    bars = recent_bars(session, symbol_ids, max(VOLUME_AVERAGE_DAYS, RETURN_DAYS) + 1, day)
+    flows = last_flows(session, symbol_ids, day)
     return [_quote(symbol, bars.get(symbol.id, []), flows.get(symbol.id)) for symbol in symbols]
 
 
@@ -754,3 +799,192 @@ def events_between(
     if shown_only:
         query = query.where(Event.is_active, Event.category != EventCategory.EARNINGS)
     return list(session.scalars(query))
+
+
+# --- 증시 브리핑의 재료. 모두 날짜를 받아 지난 브리핑에도 쓴다 ---
+
+
+def market_flows(session: Session, market: Market, day: dt.date) -> dict[str, InvestorFlowDaily]:
+    """지수 코드별 그 날짜의 시장 전체 수급 행(원). 그 날짜의 수급이 없는 지수는 빠진다.
+
+    시장 수급은 지수 종목의 수급으로 저장된다. 지수의 순서(`indices`)를 지킨다.
+    """
+    codes = {symbol.id: symbol.code for symbol in indices(session, market)}
+    flows = {
+        flow.symbol_id: flow
+        for flow in session.scalars(
+            select(InvestorFlowDaily).where(
+                InvestorFlowDaily.symbol_id.in_(list(codes)), InvestorFlowDaily.date == day
+            )
+        )
+    }
+    return {code: flows[symbol_id] for symbol_id, code in codes.items() if symbol_id in flows}
+
+
+def leading_sectors(
+    session: Session, market: Market, day: dt.date
+) -> tuple[list[LeadingSector], list[str]]:
+    """그 날짜의 주도 섹터(순위순)와 이탈한 그룹의 이름(그룹 id순).
+
+    판정 결과가 없는 날짜는 둘 다 비어 있다.
+    """
+    rows = session.execute(
+        select(LeadingSectorDaily, SectorGroup.name)
+        .join(SectorGroup, SectorGroup.id == LeadingSectorDaily.group_id)
+        .where(LeadingSectorDaily.market == market, LeadingSectorDaily.date == day)
+        .order_by(LeadingSectorDaily.rank, LeadingSectorDaily.group_id)
+    ).all()
+    returns: dict[int, dict[int, float]] = {}
+    for group_id, days, value in session.execute(
+        select(SectorReturn.group_id, SectorReturn.days, SectorReturn.return_pct).where(
+            SectorReturn.group_id.in_([row.group_id for row, _ in rows]), SectorReturn.date == day
+        )
+    ):
+        returns.setdefault(group_id, {})[days] = value
+    sectors = [
+        LeadingSector(
+            group_id=row.group_id,
+            name=name,
+            rank=row.rank,
+            status=row.status,
+            streak_days=row.streak_days,
+            returns=returns.get(row.group_id, {}),
+        )
+        for row, name in rows
+        if row.status != LeadingStatus.EXIT and row.rank is not None
+    ]
+    exited = sorted((row.group_id, name) for row, name in rows if row.status == LeadingStatus.EXIT)
+    return sectors, [name for _, name in exited]
+
+
+def leading_stocks(session: Session, market: Market, day: dt.date) -> dict[int, list[LeadingStock]]:
+    """그 날짜의 그룹(id)별 주도주. 순위순이며 주도주가 없는 그룹은 빠진다."""
+    rows = session.execute(
+        select(LeadingStockDaily, Symbol)
+        .join(Symbol, Symbol.id == LeadingStockDaily.symbol_id)
+        .where(LeadingStockDaily.market == market, LeadingStockDaily.date == day)
+        .order_by(LeadingStockDaily.group_id, LeadingStockDaily.rank, LeadingStockDaily.symbol_id)
+    )
+    stocks: dict[int, list[LeadingStock]] = {}
+    for row, symbol in rows:
+        stocks.setdefault(row.group_id, []).append(
+            LeadingStock(symbol.id, symbol.name, row.return_pct, row.trade_value, symbol.currency)
+        )
+    return stocks
+
+
+def briefing_macro(session: Session, market: Market, day: dt.date) -> list[MacroStat]:
+    """그 시장의 브리핑에 싣는 거시지표의 `day`까지의 최신 값과 변화.
+
+    설정 `briefing.macro`의 순서다. 설정에 적혔지만 없거나 꺼진 지표는 뺀다. 최신 두 값만
+    쓰므로 최근 값만 읽는다.
+    """
+    codes = settings.get(session, "briefing.macro").get(market, [])
+    by_code = {series.code: series for series in macro_series(session)}
+    chosen = [by_code[code] for code in codes if code in by_code]
+    points = macro_points(session, chosen, day - dt.timedelta(days=MACRO_STAT_DAYS))
+    return macro_stats(
+        chosen,
+        {
+            series_id: [point for point in own if point.date <= day]
+            for series_id, own in points.items()
+        },
+    )
+
+
+def key_events(session: Session, start: dt.date, end: dt.date) -> list[Event]:
+    """`start`부터 `end`까지(두 날 포함)의 핵심 이벤트. 날짜순이다.
+
+    켜진 이벤트 가운데 중요도가 높고 실적 발표가 아닌 것이다. 지역은 가리지 않는다.
+    """
+    return [
+        event
+        for event in events_between(session, start, end)
+        if event.importance == Importance.HIGH
+    ]
+
+
+def disclosures_between(
+    session: Session, market: Market, start: dt.datetime, end: dt.datetime
+) -> list[tuple[Disclosure, Symbol]]:
+    """그 시장의 켜져 있는 관심종목(주식)의 `start` 이상 `end` 미만에 접수된 공시와 그 종목.
+
+    접수순이다. 한 회사의 두 종목에 저장된 같은 공시는 먼저 나온 종목의 것만 남긴다.
+    """
+    rows = session.execute(
+        select(Disclosure, Symbol)
+        .join(Symbol, Symbol.id == Disclosure.symbol_id)
+        .where(
+            Symbol.market == market,
+            Symbol.kind == SymbolKind.STOCK,
+            Symbol.is_watch,
+            Symbol.is_active,
+            Disclosure.filed_at >= start,
+            Disclosure.filed_at < end,
+        )
+        .order_by(Disclosure.filed_at, Disclosure.id)
+    )
+    found: dict[tuple[str, str], tuple[Disclosure, Symbol]] = {}
+    for disclosure, symbol in rows:
+        found.setdefault((disclosure.source, disclosure.source_id), (disclosure, symbol))
+    return list(found.values())
+
+
+def news_summaries(
+    session: Session, symbol_ids: Collection[int], day: dt.date
+) -> dict[int, NewsSummary]:
+    """종목별 그 날짜(`date`)의 AI 요약. 그 날짜의 요약이 없는 종목은 빠진다."""
+    rows = session.scalars(
+        select(NewsSummary).where(NewsSummary.symbol_id.in_(symbol_ids), NewsSummary.date == day)
+    )
+    return {summary.symbol_id: summary for summary in rows}
+
+
+def market_briefing(session: Session, market: Market, day: dt.date) -> MarketBriefing | None:
+    """그 시장의 그 날짜에 저장된 브리핑. 없으면 `None`이다."""
+    return session.scalars(
+        select(MarketBriefing).where(MarketBriefing.market == market, MarketBriefing.date == day)
+    ).one_or_none()
+
+
+def last_ai_briefing_at(session: Session, market: Market, before: dt.date) -> dt.datetime | None:
+    """`before`보다 앞선 날짜의, AI 문장이 있는 마지막 브리핑을 만든 시각(UTC). 없으면 `None`이다.
+
+    다음 AI 요약이 볼 뉴스의 기준 시각이다. 같은 날 다시 만들어도 기준이 바뀌지 않게 그 날짜의
+    브리핑은 보지 않는다.
+    """
+    return session.scalar(
+        select(MarketBriefing.created_at)
+        .where(
+            MarketBriefing.market == market,
+            MarketBriefing.date < before,
+            MarketBriefing.ai_text.is_not(None),
+        )
+        .order_by(MarketBriefing.date.desc())
+        .limit(1)
+    )
+
+
+def finished_run_since(session: Session, job: str, since: dt.datetime) -> CollectRun | None:
+    """`since` 이후(그 시각 포함)에 시작해 끝난 그 작업의 마지막 실행. 없으면 `None`이다.
+
+    끝난 실행은 성공이거나 실패 대상을 남긴 실패다(`failed_targets`로 읽는다). 예외로 끝난 실행과
+    건너뛴 실행은 대상을 다 돌지 못한 것이어서 세지 않는다. 일봉만 받은 실행(`BARS_ONLY_NOTE`)도
+    섹터 수집과 판정을 하지 않아 세지 않는다.
+    """
+    runs = session.scalars(
+        select(CollectRun)
+        .where(
+            CollectRun.job == job,
+            CollectRun.started_at >= since,
+            (CollectRun.status == RunStatus.SUCCESS)
+            | (
+                (CollectRun.status == RunStatus.FAILED)
+                & CollectRun.error_message.startswith(FAILED_TARGETS_PREFIX, autoescape=True)
+            ),
+        )
+        .order_by(CollectRun.id.desc())
+    )
+    return next(
+        (run for run in runs if BARS_ONLY_NOTE not in (run.error_message or "").split("\n")), None
+    )

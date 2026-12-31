@@ -3,7 +3,7 @@
 import datetime as dt
 
 import pytest
-from sqlalchemy import Engine, delete, select
+from sqlalchemy import Engine, delete, select, update
 from sqlalchemy.orm import Session
 
 from alpha_desk import leading, models, settings
@@ -650,3 +650,124 @@ def test_judge_etf_group_stocks_from_daily_bars(context: JobContext, session: Se
     assert [row[2:4] for row in rows] == [(1, ids[1]), (2, ids[0])]
     assert [row[5] for row in rows] == [5000, 1100]
     assert rows[0][4] == pytest.approx(10.0)
+
+
+# --- 당일 강세 섹터 ---
+
+
+def _strong(
+    session: Session,
+    name: str,
+    change: float,
+    date: dt.date = T0,
+    kind: str = THEME,
+    count: int | None = 5,
+    periods: tuple[int, ...] = (20, 60),
+    **group: object,
+) -> int:
+    """일간 등락률이 `change`인 그룹을 만든다. 기간 수익률은 `periods`의 것만 넣는다."""
+    group_id = _group(session, name, kind, **group)
+    for days in periods:
+        session.add(models.SectorReturn(group_id=group_id, date=date, days=days, return_pct=1.0))
+    session.add(
+        models.SectorDaily(group_id=group_id, date=date, change_pct=change, member_count=count)
+    )
+    session.flush()
+    return group_id
+
+
+def _leading_row(session: Session, group_id: int, status: str, date: dt.date = T0) -> None:
+    session.add(
+        models.LeadingSectorDaily(
+            market=Market.KR,
+            date=date,
+            group_id=group_id,
+            rank=None if status == EXIT else 1,
+            score=None,
+            status=status,
+            streak_days=1,
+        )
+    )
+    session.flush()
+
+
+def test_strong_sectors_top_n_by_daily_change(session: Session) -> None:
+    changes = [3.8, 6.2, -1.0, 4.1, 4.1, 0.5, 2.0]
+    ids = [_strong(session, f"그룹{index}", change) for index, change in enumerate(changes)]
+    _leading_row(session, ids[3], KEEP)
+    _leading_row(session, ids[0], EXIT)  # 이탈한 그룹은 주도 섹터가 아니다
+
+    found = leading.strong_sectors(session, Market.KR, T0)
+
+    # 등락률이 같으면 id순이고 상위 5개다
+    assert found == [
+        leading.StrongSector(ids[1], "그룹1", 6.2, False),
+        leading.StrongSector(ids[3], "그룹3", 4.1, True),
+        leading.StrongSector(ids[4], "그룹4", 4.1, False),
+        leading.StrongSector(ids[0], "그룹0", 3.8, False),
+        leading.StrongSector(ids[6], "그룹6", 2.0, False),
+    ]
+    settings.put(session, "strong.top_n", 2)
+    assert [row.name for row in leading.strong_sectors(session, Market.KR, T0)] == [
+        "그룹1",
+        "그룹3",
+    ]
+
+
+def test_strong_sectors_lists_only_risen_groups(session: Session) -> None:
+    risen = _strong(session, "조선", 0.1)
+    _strong(session, "보합", 0.0)
+    _strong(session, "하락", -2.5)
+
+    # 내린 날에도 덜 내린 그룹으로 상위 개수를 채우지 않는다
+    assert leading.strong_sectors(session, Market.KR, T0) == [
+        leading.StrongSector(risen, "조선", 0.1, False)
+    ]
+    session.execute(
+        update(models.SectorDaily)
+        .where(models.SectorDaily.group_id == risen)
+        .values(change_pct=-0.1)
+    )
+    assert leading.strong_sectors(session, Market.KR, T0) == []
+
+
+def test_strong_sectors_targets_match_judgement(session: Session) -> None:
+    """판정 대상이 아닌 그룹은 등락률이 높아도 빠진다."""
+    kept = _strong(session, "조선", 1.0)
+    _strong(session, "종목 부족", 9.0, count=2)  # 테마 3종목 미만
+    _strong(session, "종목 수 모름", 9.0, count=None)
+    _strong(session, "꺼짐", 9.0, is_active=False)
+    _strong(session, "수익률 부족", 9.0, periods=(20,))  # 60일 수익률이 없다
+    _strong(session, "Energy", 9.0, market=Market.US)
+    etf = _strong(session, "반도체 ETF", 0.5, kind=ETF, count=None)  # 테마만 종목 수를 본다
+
+    found = leading.strong_sectors(session, Market.KR, T0)
+
+    assert [(row.group_id, row.change_pct) for row in found] == [(kept, 1.0), (etf, 0.5)]
+    assert [row.name for row in leading.strong_sectors(session, Market.US, T0)] == ["Energy"]
+
+
+def test_strong_sectors_uses_values_of_that_day_only(session: Session) -> None:
+    today = _strong(session, "조선", 2.0)
+    before = _strong(session, "방산", 7.0, date=DATES[59])
+    _leading_row(session, before, NEW, DATES[59])
+    # 기간 수익률은 있지만 그 날짜의 일간 값이 없는 그룹
+    silent = _group(session, "게임", ETF)
+    _values(session, silent, T0, 5, 5, count=None)
+    session.flush()
+
+    assert leading.strong_sectors(session, Market.KR, T0) == [
+        leading.StrongSector(today, "조선", 2.0, False)
+    ]
+    assert leading.strong_sectors(session, Market.KR, DATES[59]) == [
+        leading.StrongSector(before, "방산", 7.0, True)
+    ]
+    assert leading.strong_sectors(session, Market.KR, T1) == []
+
+
+def test_is_target_follows_min_members() -> None:
+    assert leading.is_target(_row(1, 1, 1, THEME, 3), RULES)
+    assert not leading.is_target(_row(1, 1, 1, THEME, 2), RULES)
+    assert not leading.is_target(_row(1, 1, 1, THEME, None), RULES)
+    assert leading.is_target(_row(1, 1, 1, ETF, None), RULES)
+    assert leading.is_target(_row(1, 1, 1, THEME, 2), _rules(min_members=2))
