@@ -45,6 +45,7 @@ def test_startup_seeds_and_fixes_stale_runs(config: Config) -> None:
         session.commit()
     second = create_app(config, run_scheduler=False)
     with second.state.session_factory() as session:
-        assert session.scalar(select(func.count()).select_from(Symbol)) == 5
+        # 지수 5개, 미장 ETF 25개, 미장 후보 종목 95개. 두 번 시작해도 늘지 않는다
+        assert session.scalar(select(func.count()).select_from(Symbol)) == 125
         assert session.scalars(select(CollectRun.status)).all() == [RunStatus.FAILED]
     assert "수집 실패 1건" in TestClient(second).get("/").text

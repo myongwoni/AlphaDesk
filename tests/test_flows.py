@@ -356,5 +356,9 @@ def test_collect_kr_job_lists_a_target_once_when_bars_and_flows_both_fail(
     run = session.scalars(select(CollectRun)).one()
     # 성공한 종목의 일봉 1건과 수급 3건. 실패 대상은 한 번만, 오류 종류는 형식 변경이 앞선다
     assert (run.status, run.row_count, run.adapter) == (RunStatus.FAILED, 4, "kiwoom")
-    assert run.error_message == "실패한 대상: KR:005930"
+    # 둘째 줄은 이 DB에 기준 지수가 없어 주도 섹터를 판정하지 않았다는 문구다
+    assert run.error_message.splitlines() == [
+        "실패한 대상: KR:005930",
+        "판정 안 함: KR (지수 일봉 없음)",
+    ]
     assert (run.error_kind, run.raw_response) == (ErrorKind.FORMAT_CHANGED, "원본")

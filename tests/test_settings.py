@@ -106,6 +106,34 @@ def test_m6_defaults(session: Session) -> None:
     assert settings.DEFAULTS["news.aliases"] == {}
 
 
+def test_m7_defaults(session: Session) -> None:
+    # DB 명세 4절, 주도 섹터 명세 7절의 초기값
+    expected = {
+        "route.sectors": {"KR": ["kiwoom"]},
+        "leading.periods": [20, 60],
+        "leading.top_n": 5,
+        "leading.keep_rank": 8,
+        "leading.min_members": 3,
+        "leading.overlap_pct": 50,
+        "leading.candidate_count": 20,
+        "leading.benchmark": {"KR": "KOSPI", "US": "SPX"},
+        "leading.stock_pool": 5,
+        "leading.stocks_per_sector": 3,
+        "strong.top_n": 5,
+    }
+    assert {key: settings.get(session, key) for key in expected} == expected
+    m7_keys = [key for key in settings.DEFAULTS if key.startswith(("leading.", "strong."))]
+    assert sorted(m7_keys) == sorted(key for key in expected if key != "route.sectors")
+    for code in expected["leading.benchmark"]:
+        domain.Market(code)
+    # 받은 초기값을 고쳐도 초기값 표는 그대로다
+    settings.get(session, "leading.periods").append(120)
+    assert settings.DEFAULTS["leading.periods"] == [20, 60]
+    settings.put(session, "leading.min_members", 5)
+    session.commit()
+    assert settings.get(session, "leading.min_members") == 5
+
+
 def test_m4_event_releases_default(session: Session) -> None:
     releases = settings.get(session, "event.releases")
     fields = ["key", "title", "adapter", "source_code", "importance", "related", "note"]

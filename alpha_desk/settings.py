@@ -45,6 +45,23 @@ DEFAULTS: dict[str, Any] = {
     "route.disclosures": {"KR": ["dart"], "US": ["edgar"]},
     "route.financials": {"KR": ["dart"], "US": ["edgar"]},
     "route.news": {"KR": ["naver"], "US": ["finnhub"]},
+    # 테마는 국장만 받는다. 미국 ETF 그룹과 사용자 정의 그룹은 일봉으로 계산한다
+    "route.sectors": {"KR": ["kiwoom"]},
+    # 주도 섹터 판정(DG04). 판정 기간(거래일), 신규 진입 순위, 기존 주도 섹터의 유지 순위
+    "leading.periods": [20, 60],
+    "leading.top_n": 5,
+    "leading.keep_rank": 8,
+    # 테마가 판정 대상이 되는 최소 구성 종목 수. ETF 그룹과 사용자 정의 그룹에는 적용하지 않는다
+    "leading.min_members": 3,
+    # 겹침으로 보는 구성 종목 비율(%), 겹침 제거에 넣는 후보 그룹 수, 시장별로 비교할 지수
+    "leading.overlap_pct": 50,
+    "leading.candidate_count": 20,
+    "leading.benchmark": {"KR": "KOSPI", "US": "SPX"},
+    # 주도주 후보로 추리는 수익률 상위 종목 수, 섹터마다 뽑는 주도주 수
+    "leading.stock_pool": 5,
+    "leading.stocks_per_sector": 3,
+    # 당일 강세 섹터 개수
+    "strong.top_n": 5,
     # 제목 판정에 더 쓰는 별칭. `{"US:GOOGL": ["Google"]}`처럼 `시장:코드`별 목록이다
     "news.aliases": {},
     # 시장별로 브리핑과 대시보드에 싣는 거시지표의 코드와 순서(메시지 명세 2.1절)

@@ -131,15 +131,16 @@ def test_register_duplicate_watch_symbol_is_not_saved(app: FastAPI, client: Test
     assert _symbol(app, "005930").name == "삼성전자"
 
 
-def test_register_existing_non_watch_symbol_only_turns_watch_on(
+def test_register_existing_non_watch_symbol_takes_name_and_keeps_kind(
     app: FastAPI, client: TestClient
 ) -> None:
     with app.state.session_factory() as session:
         session.add(Symbol(market="KR", code="005930", name="원래이름", kind="etf", currency="KRW"))
         session.commit()
+    # 종류를 고르지 않아 주식으로 왔어도 있던 종류는 바꾸지 않는다
     assert _register(client, "KR", "005930", "새이름").status_code == 303
     symbol = _symbol(app, "005930")
-    assert (symbol.is_watch, symbol.name, symbol.kind) == (True, "원래이름", "etf")
+    assert (symbol.is_watch, symbol.name, symbol.kind) == (True, "새이름", "etf")
 
 
 @pytest.mark.parametrize(("market", "code"), [("KR", "KOSDAQ"), ("US", "SPX")])
@@ -295,7 +296,8 @@ def test_register_without_name_unconfigured_adapter_is_400(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(company_fakes["edgar"], "_available", False)
-    _assert_name_required(app, _register(client, "US", "AAPL", ""), "AAPL")
+    # 초기 데이터에 없는 티커다(있는 종목은 있던 이름으로 등록된다)
+    _assert_name_required(app, _register(client, "US", "IBM", ""), "IBM")
     assert company_fakes["edgar"].asked == []  # 미설정인 어댑터는 부르지 않는다
 
 
@@ -308,7 +310,47 @@ def test_register_with_name_does_not_look_up(
     assert company_fakes["dart"].asked == []
 
 
-def test_register_existing_symbol_without_name_keeps_name_without_lookup(
+def test_register_seeded_us_stock_fills_identifier(
+    app: FastAPI, client: TestClient, company_fakes: dict[str, FakeCompanyAdapter]
+) -> None:
+    # 초기 데이터가 관심종목이 아닌 종목으로 넣은 미장 후보다. 식별자가 비어 있다
+    seeded = _symbol(app, "AAPL")
+    assert (seeded.is_watch, seeded.name, seeded.sec_cik) == (False, "Apple", None)
+    response = _register(client, "US", "AAPL", "")
+    assert response.status_code == 303
+    assert "등록했습니다: Apple Inc. (AAPL)" in client.get(response.headers["location"]).text
+    symbol = _symbol(app, "AAPL")
+    assert (symbol.id, symbol.is_watch, symbol.kind) == (seeded.id, True, "stock")
+    assert (symbol.name, symbol.sec_cik) == ("Apple Inc.", "0000320193")
+    assert company_fakes["edgar"].asked == [(Market.US, "AAPL")]
+
+
+def test_register_auto_registered_kr_stock_fills_corp_code(
+    app: FastAPI, client: TestClient, company_fakes: dict[str, FakeCompanyAdapter]
+) -> None:
+    # 테마 수집이 구성 종목을 관심종목이 아닌 주식으로 넣은 경우다
+    with app.state.session_factory() as session:
+        session.add(
+            Symbol(market="KR", code="005930", name="삼성전자우", kind="stock", currency="KRW")
+        )
+        session.commit()
+    assert _register(client, "KR", "005930", "").status_code == 303
+    symbol = _symbol(app, "005930")
+    assert (symbol.is_watch, symbol.name, symbol.dart_corp_code) == (True, "삼성전자", "00126380")
+    assert company_fakes["dart"].asked == [(Market.KR, "005930")]
+
+
+def test_register_existing_non_watch_symbol_not_found_keeps_name(
+    app: FastAPI, client: TestClient, company_fakes: dict[str, FakeCompanyAdapter]
+) -> None:
+    # 기업 조회로 찾지 못해도 이미 있는 종목은 있던 이름으로 등록한다
+    assert _register(client, "US", "MSFT", "").status_code == 303
+    symbol = _symbol(app, "MSFT")
+    assert (symbol.is_watch, symbol.name, symbol.sec_cik) == (True, "Microsoft", None)
+    assert company_fakes["edgar"].asked == [(Market.US, "MSFT")]
+
+
+def test_register_existing_non_watch_etf_takes_name_without_identifier(
     app: FastAPI, client: TestClient, company_fakes: dict[str, FakeCompanyAdapter]
 ) -> None:
     with app.state.session_factory() as session:
@@ -316,7 +358,28 @@ def test_register_existing_symbol_without_name_keeps_name_without_lookup(
         session.commit()
     assert _register(client, "KR", "005930", "").status_code == 303
     symbol = _symbol(app, "005930")
-    assert (symbol.is_watch, symbol.name) == (True, "원래이름")
+    # 식별자는 주식에만 둔다. 종류는 있던 것을 따른다
+    assert (symbol.is_watch, symbol.name, symbol.kind) == (True, "삼성전자", "etf")
+    assert symbol.dart_corp_code is None
+
+
+@pytest.mark.parametrize("turn_off", [False, True])
+def test_register_watch_symbol_again_does_not_look_up(
+    app: FastAPI,
+    client: TestClient,
+    company_fakes: dict[str, FakeCompanyAdapter],
+    turn_off: bool,
+) -> None:
+    _register(client, "KR", "005930", "내가 붙인 이름")
+    if turn_off:
+        symbol_id = _symbol(app, "005930").id
+        client.post(f"/admin/watchlist/{symbol_id}/toggle", headers=ORIGIN)
+    response = _register(client, "KR", "005930", "")
+    assert response.status_code == 303
+    assert "이미 등록된 종목" in client.get(response.headers["location"]).text
+    symbol = _symbol(app, "005930")
+    assert (symbol.name, symbol.dart_corp_code) == ("내가 붙인 이름", None)
+    assert symbol.is_active is not turn_off  # 껐던 관심종목을 다시 켜지 않는다
     assert company_fakes["dart"].asked == []
 
 
@@ -502,12 +565,13 @@ def test_register_requests_market_collect_job(
     _register(client, "US", "AAPL", "Apple")
     _register(client, "KR", "005930", "삼성전자")  # 이미 등록된 종목은 실행하지 않는다
     _register(client, "KR", "bad", "이름")  # 저장하지 않은 요청도 실행하지 않는다
-    # 주식이면 일봉과 함께 그 시장의 공시와 재무도 받는다. 재무는 없는 종목만 받는다
+    # 주식이면 일봉과 함께 그 시장의 공시와 재무도 받는다. 재무는 없는 종목만 받는다.
+    # 수집 작업은 섹터 수집과 판정을 하지 않게 부른다(국장은 테마 전체를 다시 받는다)
     assert requested == [
-        ("collect_kr", {}),
+        ("collect_kr", {"bars_only": True}),
         ("disclosures_kr", {}),
         ("financials", {"only_new": True}),
-        ("collect_us", {}),
+        ("collect_us", {"bars_only": True}),
         ("disclosures_us", {}),
         ("financials", {"only_new": True}),
     ]
@@ -523,7 +587,7 @@ def test_register_existing_etf_requests_collect_job_only(
         session.commit()
     requested = _record_requests(app, monkeypatch)
     assert _register(client, "KR", "069500", "KODEX 200").status_code == 303
-    assert requested == [("collect_kr", {})]  # ETF는 공시와 재무를 받지 않는다
+    assert requested == [("collect_kr", {"bars_only": True})]  # ETF는 공시와 재무를 받지 않는다
 
 
 def test_register_while_collect_running_still_requests(
@@ -909,7 +973,7 @@ def test_register_etf_saves_kind_and_requests_collect_job_only(
     response = _register_kind(client, "KR", "069500", "KODEX 200", "etf")
     assert response.status_code == 303
     assert _symbol(app, "069500").kind == SymbolKind.ETF
-    assert requested == [("collect_kr", {})]  # ETF는 일봉만 받는다
+    assert requested == [("collect_kr", {"bars_only": True})]  # ETF는 일봉만 받는다
     assert _register(client, "KR", "005930", "삼성전자").status_code == 303
     assert _symbol(app, "005930").kind == SymbolKind.STOCK  # 종류를 보내지 않으면 주식이다
     page = client.get("/admin/watchlist").text

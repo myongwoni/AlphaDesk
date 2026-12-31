@@ -79,6 +79,20 @@ def years_before(day: dt.date, years: int) -> dt.date:
         return day.replace(year=day.year - years, day=28)
 
 
+def trailing_return(closes: Sequence[float], days: int) -> float | None:
+    """오름차순 종가 목록의 마지막 값이 `days`개 앞의 값보다 몇 % 올랐는지.
+
+    종가가 `days + 1`개보다 적거나 기준 종가가 0 이하면 `None`이다. 섹터 수집과 주도주 판정이
+    함께 쓴다.
+    """
+    if days < 1 or len(closes) < days + 1:
+        return None
+    base = closes[-1 - days]
+    if base <= 0:
+        return None
+    return (closes[-1] / base - 1) * 100
+
+
 def format_changes_from(error: AdapterError | None) -> tuple[FormatChange, ...]:
     """오류가 형식 변경이면 `JobResult.format_changes`에 실을 값을, 아니면 빈 값을 돌려준다."""
     if isinstance(error, FormatChangedError):

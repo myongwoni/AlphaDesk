@@ -28,16 +28,14 @@ def _add_symbol(
     values = {"is_watch": True, "is_active": True, **flags}
     currency = "KRW" if market == Market.KR else "USD"
     with app.state.session_factory() as session:
-        session.add(
-            Symbol(
-                market=market,
-                code=code,
-                name=name,
-                kind=kind,
-                currency=currency,
-                **values,
-            )
-        )
+        # 초기 데이터가 넣어 둔 미장 후보 종목(AAPL 등)은 가져다 값을 맞춘다
+        symbol = session.scalar(select(Symbol).where(Symbol.market == market, Symbol.code == code))
+        if symbol is None:
+            symbol = Symbol(market=market, code=code, currency=currency)
+            session.add(symbol)
+        symbol.name, symbol.kind = name, kind
+        for flag, value in values.items():
+            setattr(symbol, flag, value)
         session.commit()
 
 

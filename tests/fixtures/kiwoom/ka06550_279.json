@@ -1,0 +1,39 @@
+{
+ "note": "2026-12-31 실제 응답(스마트폰, 20일). 값이 모두 빈 테마다",
+ "api_id": "ka06550",
+ "path": "/api/dostk/thme",
+ "request_body": {
+  "date_tp": "20",
+  "thema_grp_cd": "279",
+  "stex_tp": "1"
+ },
+ "http_status": 200,
+ "response_headers": {
+  "cont-yn": "N",
+  "next-key": ""
+ },
+ "response_body": {
+  "flu_rt": "",
+  "dt_prft_rt": "",
+  "result_list": [
+   {
+    "stk_cd": "",
+    "stk_nm": "",
+    "cur_prc": "",
+    "flu_sig": "",
+    "pred_pre": "",
+    "flu_rt": "",
+    "acc_trde_qty": "",
+    "trde_prica": "",
+    "sel_bid": "",
+    "sel_req": "",
+    "buy_bid": "",
+    "buy_req": "",
+    "dt_prft_rt_n": "",
+    "mac": ""
+   }
+  ],
+  "return_code": 0,
+  "return_msg": "정상적으로 처리되었습니다"
+ }
+}

@@ -142,3 +142,84 @@ def test_revision_0007_downgrades_and_upgrades(config: Config, engine: Engine) -
         "symbol_id",
         "date",
     ]
+
+
+def test_revision_0008_downgrades_and_upgrades(config: Config, engine: Engine) -> None:
+    alembic_config = AlembicConfig("alembic.ini")
+    alembic_config.attributes["config"] = config
+    # 테이블과 그 밖의 컬럼(DB 명세 3.2절). `market_briefing`은 7b에서 만든다
+    m7a_columns = {
+        "sector_group": [
+            "id",
+            "market",
+            "kind",
+            "name",
+            "source_code",
+            "etf_symbol_id",
+            "is_active",
+        ],
+        "sector_member": ["group_id", "symbol_id", "return_pct", "trade_value"],
+        "sector_daily": ["group_id", "date", "change_pct", "trade_value", "member_count"],
+        "sector_return": ["group_id", "date", "days", "return_pct"],
+        "leading_sector_daily": [
+            "market",
+            "date",
+            "group_id",
+            "rank",
+            "score",
+            "status",
+            "streak_days",
+        ],
+        "leading_stock_daily": [
+            "market",
+            "date",
+            "group_id",
+            "symbol_id",
+            "rank",
+            "return_pct",
+            "trade_value",
+        ],
+    }
+    primary_keys = {
+        "sector_group": ["id"],
+        "sector_member": ["group_id", "symbol_id"],
+        "sector_daily": ["group_id", "date"],
+        "sector_return": ["group_id", "date", "days"],
+        "leading_sector_daily": ["market", "date", "group_id"],
+        "leading_stock_daily": ["market", "date", "group_id", "symbol_id"],
+    }
+
+    def tables() -> set[str]:
+        return set(inspect(engine).get_table_names())
+
+    assert set(m7a_columns) <= tables()
+    assert "market_briefing" not in tables()
+    command.downgrade(alembic_config, "0007")
+    assert not set(m7a_columns) & tables()
+    assert {"news", "news_summary"} <= tables()
+    command.upgrade(alembic_config, "head")
+    inspector = inspect(engine)
+    for table, expected in m7a_columns.items():
+        columns = inspector.get_columns(table)
+        assert [column["name"] for column in columns] == expected
+        assert inspector.get_pk_constraint(table)["constrained_columns"] == primary_keys[table]
+    uniques = [item["column_names"] for item in inspector.get_unique_constraints("sector_group")]
+    assert uniques == [["market", "kind", "name"]]
+    for table in ("sector_daily", "sector_return"):
+        indexes = {index["name"]: index["column_names"] for index in inspector.get_indexes(table)}
+        assert indexes[f"ix_{table}_date"] == ["date"]
+
+    def nullable(table: str) -> set[str]:
+        return {column["name"] for column in inspector.get_columns(table) if column["nullable"]}
+
+    # "(선택)" 컬럼만 비울 수 있다
+    assert nullable("sector_group") == {"source_code", "etf_symbol_id"}
+    assert nullable("sector_member") == {"return_pct", "trade_value"}
+    assert nullable("sector_daily") == {"trade_value", "member_count"}
+    assert nullable("sector_return") == set()
+    assert nullable("leading_sector_daily") == {"rank", "score"}
+    assert nullable("leading_stock_daily") == set()
+    # 금액은 큰 정수다(테마의 거래대금 합은 수십조 원이다)
+    for table in ("sector_member", "sector_daily", "leading_stock_daily"):
+        types = {column["name"]: column["type"] for column in inspector.get_columns(table)}
+        assert str(types["trade_value"]) == "BIGINT"

@@ -1,0 +1,37 @@
+{
+ "note": "2026-12-31 실제 응답에서 264개 가운데 5개만 남겼다",
+ "api_id": "ka10106",
+ "path": "/api/dostk/thme",
+ "request_body": {},
+ "http_status": 200,
+ "response_headers": {
+  "cont-yn": "N",
+  "next-key": ""
+ },
+ "response_body": {
+  "return_msg": "정상적으로 처리되었습니다",
+  "list": [
+   {
+    "code": "009",
+    "name": "OLED(유기 발광 다이오드)"
+   },
+   {
+    "code": "030",
+    "name": "조선"
+   },
+   {
+    "code": "155",
+    "name": "반도체 대표주(생산)"
+   },
+   {
+    "code": "279",
+    "name": "스마트폰"
+   },
+   {
+    "code": "619",
+    "name": "데이터센터"
+   }
+  ],
+  "return_code": 0
+ }
+}

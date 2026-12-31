@@ -160,6 +160,95 @@ class NewsSummary(Base):
     model: Mapped[str]
 
 
+class SectorGroup(Base):
+    """섹터 그룹. `kind`는 `theme`·`industry`·`etf`·`custom`이다.
+
+    `source_code`는 제공자의 그룹 코드이고 테마는 이 값으로 잇는다. `etf_symbol_id`는 대표 ETF다.
+    """
+
+    __tablename__ = "sector_group"
+    __table_args__ = (UniqueConstraint("market", "kind", "name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    market: Mapped[str]
+    kind: Mapped[str]
+    name: Mapped[str]
+    source_code: Mapped[str | None]
+    etf_symbol_id: Mapped[int | None] = mapped_column(ForeignKey("symbol.id"))
+    is_active: Mapped[bool] = mapped_column(default=True)
+
+
+class SectorMember(Base):
+    """그룹의 현재 구성 종목. 변경 이력은 남기지 않는다.
+
+    `return_pct`(20일 수익률)와 `trade_value`(당일 거래대금, 원)는 테마에만 채우는 마지막
+    수집 값이다.
+    """
+
+    __tablename__ = "sector_member"
+
+    group_id: Mapped[int] = mapped_column(ForeignKey("sector_group.id"), primary_key=True)
+    symbol_id: Mapped[int] = mapped_column(ForeignKey("symbol.id"), primary_key=True)
+    return_pct: Mapped[float | None]
+    trade_value: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class SectorDaily(Base):
+    """그룹의 일간 값. 날짜는 수집기가 정한다(그 시장 지수의 마지막 일봉 날짜)."""
+
+    __tablename__ = "sector_daily"
+    __table_args__ = (Index("ix_sector_daily_date", "date"),)
+
+    group_id: Mapped[int] = mapped_column(ForeignKey("sector_group.id"), primary_key=True)
+    date: Mapped[dt.date] = mapped_column(primary_key=True)
+    change_pct: Mapped[float]
+    trade_value: Mapped[int | None] = mapped_column(BigInteger)
+    member_count: Mapped[int | None]
+
+
+class SectorReturn(Base):
+    """그룹의 기간 수익률(%). 기간(`days`, 거래일)을 값으로 저장한다."""
+
+    __tablename__ = "sector_return"
+    __table_args__ = (Index("ix_sector_return_date", "date"),)
+
+    group_id: Mapped[int] = mapped_column(ForeignKey("sector_group.id"), primary_key=True)
+    date: Mapped[dt.date] = mapped_column(primary_key=True)
+    days: Mapped[int] = mapped_column(primary_key=True)
+    return_pct: Mapped[float]
+
+
+class LeadingSectorDaily(Base):
+    """주도 섹터 판정 결과. 지우고 다시 계산할 수 있다. `status`는 `new`·`keep`·`exit`다.
+
+    이탈한 날에는 `rank` 없이 한 줄을 남긴다. `streak_days`는 판정한 날을 센다.
+    """
+
+    __tablename__ = "leading_sector_daily"
+
+    market: Mapped[str] = mapped_column(primary_key=True)
+    date: Mapped[dt.date] = mapped_column(primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("sector_group.id"), primary_key=True)
+    rank: Mapped[int | None]
+    score: Mapped[float | None]
+    status: Mapped[str]
+    streak_days: Mapped[int]
+
+
+class LeadingStockDaily(Base):
+    """주도주 판정 결과. `trade_value`는 국장은 원, 미장은 달러(종가 × 거래량)다."""
+
+    __tablename__ = "leading_stock_daily"
+
+    market: Mapped[str] = mapped_column(primary_key=True)
+    date: Mapped[dt.date] = mapped_column(primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("sector_group.id"), primary_key=True)
+    symbol_id: Mapped[int] = mapped_column(ForeignKey("symbol.id"), primary_key=True)
+    rank: Mapped[int]
+    return_pct: Mapped[float]
+    trade_value: Mapped[int] = mapped_column(BigInteger)
+
+
 class MacroSeries(Base):
     """거시지표. `adapter`와 `source_code`가 어디서 무엇을 받을지 정한다."""
 

@@ -9,8 +9,8 @@ import pytest
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from alpha_desk import alerts, briefing, queries, routing, settings
-from alpha_desk.collectors import FormatChange, disclosures, flows, news, prices
+from alpha_desk import alerts, briefing, leading, queries, routing, settings
+from alpha_desk.collectors import FormatChange, disclosures, flows, news, prices, sectors
 from alpha_desk.config import Config
 from alpha_desk.db import create_session_factory
 from alpha_desk.domain import (
@@ -439,23 +439,129 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Market]]:
     monkeypatch.setattr(prices, "collect", collector("일봉", 3))
     monkeypatch.setattr(flows, "collect", collector("수급", 2))
     monkeypatch.setattr(disclosures, "collect", collector("공시", 1))
+    monkeypatch.setattr(sectors, "collect", collector("섹터", 4))
+    monkeypatch.setattr(leading, "judge", collector("판정", 6))
     monkeypatch.setattr(alerts, "send_moves", sender("급등락"))
     monkeypatch.setattr(alerts, "send_disclosures", sender("공시 알림"))
     return seen
 
 
-def test_collect_jobs_send_moves_after_bars(
+def test_collect_jobs_run_steps_in_order(
     context: JobContext, calls: list[tuple[str, Market]]
 ) -> None:
     kr = collect_kr(context)
-    assert calls == [("일봉", Market.KR), ("급등락", Market.KR), ("수급", Market.KR)]
-    assert (kr.row_count, kr.adapters) == (5, ("일봉", "수급"))
+    assert calls == [
+        ("일봉", Market.KR),
+        ("급등락", Market.KR),
+        ("수급", Market.KR),
+        ("섹터", Market.KR),
+        ("판정", Market.KR),
+    ]
+    assert (kr.row_count, kr.adapters) == (15, ("일봉", "수급", "섹터", "판정"))
     assert kr.notes == ("알림 실패: telegram(급등락)",)
 
     calls.clear()
     us = collect_us(context)
-    assert calls == [("일봉", Market.US), ("급등락", Market.US)]
-    assert (us.row_count, us.notes) == (3, ("알림 실패: telegram(급등락)",))
+    assert calls == [
+        ("일봉", Market.US),
+        ("급등락", Market.US),
+        ("섹터", Market.US),
+        ("판정", Market.US),
+    ]
+    assert (us.row_count, us.notes) == (13, ("알림 실패: telegram(급등락)",))
+
+
+@pytest.mark.parametrize(
+    ("job", "market", "index", "rest"),
+    [
+        (collect_kr, Market.KR, "KR:KOSPI", [("수급", Market.KR)]),
+        (collect_us, Market.US, "US:SPX", []),
+    ],
+)
+def test_collect_jobs_skip_sectors_when_benchmark_bars_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    context: JobContext,
+    calls: list[tuple[str, Market]],
+    job: Callable[[JobContext], JobResult],
+    market: Market,
+    index: str,
+    rest: list[tuple[str, Market]],
+) -> None:
+    def failing(_context: JobContext, *_args: object) -> JobResult:
+        return JobResult(row_count=1, failed_targets=(index,))
+
+    monkeypatch.setattr(prices, "collect", failing)
+    result = job(context)
+    # 급등락 알림과 수급은 그대로 하고, 섹터 수집과 판정만 하지 않는다
+    assert calls == [("급등락", market), *rest]
+    assert result.failed_targets == (index, f"{market}:sectors")
+    code = index.split(":")[1]
+    assert f"섹터 수집·판정 안 함: {market} (기준 지수 {code} 일봉 실패)" in result.notes
+
+
+def test_collect_jobs_run_sectors_when_other_bars_failed(
+    monkeypatch: pytest.MonkeyPatch, context: JobContext, calls: list[tuple[str, Market]]
+) -> None:
+    def failing(_context: JobContext, *_args: object) -> JobResult:
+        # 다른 지수나 종목, 다른 시장의 기준 지수는 섹터 수집을 막지 않는다
+        return JobResult(failed_targets=("KR:KOSDAQ", "KR:005930", "US:SPX"))
+
+    monkeypatch.setattr(prices, "collect", failing)
+    result = collect_kr(context)
+    assert calls[-2:] == [("섹터", Market.KR), ("판정", Market.KR)]
+    assert result.failed_targets == ("KR:KOSDAQ", "KR:005930", "US:SPX")
+
+
+def test_collect_jobs_use_benchmark_setting(
+    monkeypatch: pytest.MonkeyPatch,
+    context: JobContext,
+    session: Session,
+    calls: list[tuple[str, Market]],
+) -> None:
+    settings.put(session, "leading.benchmark", {"KR": "KOSDAQ", "US": "SPX"})
+    session.commit()
+    monkeypatch.setattr(prices, "collect", lambda *_args: JobResult(failed_targets=("KR:KOSDAQ",)))
+    assert collect_kr(context).failed_targets == ("KR:KOSDAQ", "KR:sectors")
+    assert ("섹터", Market.KR) not in calls
+
+
+def test_collect_kr_judges_even_if_some_themes_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    context: JobContext,
+    session: Session,
+    calls: list[tuple[str, Market]],
+) -> None:
+    def partly_failed(_context: JobContext, _market: Market, now: dt.datetime) -> JobResult:
+        assert now.tzinfo is not None
+        return JobResult(
+            row_count=2,
+            failed_targets=("KR:theme:155", "KR:theme:남은 3개"),
+            adapters=("kiwoom",),
+            error_kind=ErrorKind.TEMPORARY,
+        )
+
+    monkeypatch.setattr(sectors, "collect", partly_failed)
+    _scheduler(context, collect_kr).run_job("sample")
+
+    assert calls[-1] == ("판정", Market.KR)
+    (run,) = _runs(session)
+    assert (run.status, run.row_count) == (RunStatus.FAILED, 13)
+    assert (run.adapter, run.error_kind) == ("일봉, 수급, kiwoom, 판정", ErrorKind.TEMPORARY)
+    assert run.error_message.splitlines()[0] == "실패한 대상: KR:theme:155, KR:theme:남은 3개"
+
+
+def test_collect_kr_records_judge_skip_note_as_success(
+    monkeypatch: pytest.MonkeyPatch,
+    context: JobContext,
+    session: Session,
+    calls: list[tuple[str, Market]],
+) -> None:
+    note = "판정 안 함: KR 26/12/30 (값 있는 그룹 30/264)"
+    monkeypatch.setattr(leading, "judge", lambda *_args: JobResult(notes=(note,)))
+    _scheduler(context, collect_kr).run_job("sample")
+    (run,) = _runs(session)
+    assert run.status == RunStatus.SUCCESS
+    assert run.error_message.splitlines() == ["알림 실패: telegram(급등락)", note]
 
 
 def test_disclosure_jobs_send_disclosures_after_collecting(
@@ -488,9 +594,10 @@ def test_alert_unexpected_error_keeps_collected_result(
         _scheduler(context, collect_kr).run_job("sample")
 
     (run,) = _runs(session)
-    assert (run.status, run.row_count, run.error_kind) == (RunStatus.SUCCESS, 5, None)
+    assert (run.status, run.row_count, run.error_kind) == (RunStatus.SUCCESS, 15, None)
     assert run.error_message == "알림 실패: 내부 오류"
-    assert calls == [("일봉", Market.KR), ("수급", Market.KR)]  # 남은 단계도 실행한다
+    # 남은 단계도 실행한다
+    assert [name for name, _ in calls] == ["일봉", "수급", "섹터", "판정"]
     assert "알림 발송 중 내부 오류" in caplog.text and "알림 조립 오류" in caplog.text
 
 

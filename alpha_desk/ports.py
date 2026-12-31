@@ -16,7 +16,7 @@ from alpha_desk.domain import (
     Message,
     NewsItem,
     SectorGroupKind,
-    SectorMember,
+    SectorGroupRef,
     SectorSnapshot,
     SymbolKind,
 )
@@ -47,9 +47,16 @@ class InvestorFlowSource(Protocol):
 
 
 class SectorSource(Protocol):
-    def sector_snapshots(self, group_kind: SectorGroupKind, days: int) -> list[SectorSnapshot]: ...
+    def sector_groups(self, group_kind: SectorGroupKind) -> list[SectorGroupRef]: ...
 
-    def sector_members(self, group_code: str, days: int) -> list[SectorMember]: ...
+    def sector_snapshot(
+        self, group_code: str, days: int, *, members: bool = True
+    ) -> SectorSnapshot | None:
+        """그룹의 `days`일 수익률. `members`가 거짓이면 첫 쪽만 불러 구성 종목을 비운다.
+
+        값이 빈 그룹이면 `None`이다.
+        """
+        ...
 
 
 class DisclosureSource(Protocol):

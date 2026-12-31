@@ -256,52 +256,53 @@ def register_symbol(
 
     selected = Market(market)
     symbol = session.scalar(select(Symbol).where(Symbol.market == selected, Symbol.code == code))
-    if symbol is None:
-        identifier = None
-        if not name:
-            # 이름을 비워 두면 종목 코드로 찾아 이름과 식별자를 채운다
-            company = _find_company(session, selected, code)
-            if company is None or not company.name.strip():
-                errors = {"name": "종목 코드로 이름을 찾지 못했습니다. 이름을 입력해 주세요"}
-                return _watchlist_page(request, session, form=form, errors=errors)
-            name = company.name.strip()[:NAME_MAX_LENGTH]
-            # 식별자는 공시와 재무를 받는 주식에만 둔다. ETF는 찾은 이름만 쓴다
-            if kind == SymbolKind.STOCK and company.identifier:
-                reason = _identifier_error(selected, company.identifier)
-                if reason is None:
-                    identifier = company.identifier
-                else:
-                    logger.warning(
-                        "기업 조회 %s:%s: 받은 식별자를 저장하지 않음(%s: %s)",
-                        selected,
-                        code,
-                        reason,
-                        company.identifier,
-                    )
-        symbol = Symbol(
-            market=selected,
-            code=code,
-            name=name,
-            kind=SymbolKind(kind),
-            currency=CURRENCIES[selected],
-            is_watch=True,
-        )
-        if identifier:
-            setattr(symbol, IDENTIFIER_COLUMNS[selected], identifier)
-        session.add(symbol)
-    elif symbol.kind == SymbolKind.INDEX:
+    if symbol is not None and symbol.kind == SymbolKind.INDEX:
         errors = {"code": "지수는 관심종목으로 등록할 수 없습니다"}
         return _watchlist_page(request, session, form=form, errors=errors)
-    elif symbol.is_watch:
+    if symbol is not None and symbol.is_watch:
         return _redirect("/admin/watchlist", f"이미 등록된 종목입니다: {symbol.name} ({code})")
-    else:
-        symbol.is_watch = True  # 이미 있는 종목은 관심 표시만 켠다. 종류는 바꾸지 않는다
+    # 관심종목이 아니던 종목(미장 초기 후보, 테마로 자동 등록된 종목)도 새 종목처럼 등록한다.
+    # 표시만 켜면 식별자가 빈 채로 남는다. 종류는 이미 있는 종목의 것을 바꾸지 않는다
+    if symbol is not None:
+        kind = symbol.kind
+    identifier = None
+    if not name:
+        # 이름을 비워 두면 종목 코드로 찾아 이름과 식별자를 채운다
+        company = _find_company(session, selected, code)
+        found = company.name.strip()[:NAME_MAX_LENGTH] if company is not None else ""
+        # 찾지 못해도 이미 있는 종목은 있던 이름을 쓴다
+        name = found or (symbol.name if symbol is not None else "")
+        if not name:
+            errors = {"name": "종목 코드로 이름을 찾지 못했습니다. 이름을 입력해 주세요"}
+            return _watchlist_page(request, session, form=form, errors=errors)
+        # 식별자는 공시와 재무를 받는 주식에만 둔다. ETF는 찾은 이름만 쓴다
+        if found and kind == SymbolKind.STOCK and company.identifier:
+            reason = _identifier_error(selected, company.identifier)
+            if reason is None:
+                identifier = company.identifier
+            else:
+                logger.warning(
+                    "기업 조회 %s:%s: 받은 식별자를 저장하지 않음(%s: %s)",
+                    selected,
+                    code,
+                    reason,
+                    company.identifier,
+                )
+    if symbol is None:
+        symbol = Symbol(
+            market=selected, code=code, kind=SymbolKind(kind), currency=CURRENCIES[selected]
+        )
+        session.add(symbol)
+    symbol.name, symbol.is_watch = name, True
+    if identifier:
+        setattr(symbol, IDENTIFIER_COLUMNS[selected], identifier)
     session.commit()
     notice = f"등록했습니다: {symbol.name} ({code})"
     # 과거 일봉을 바로 받는다. 주식이면 공시와 재무도 받는다.
     # 실행 중인 작업은 그 실행이 끝난 직후에 한 번 더 실행된다
     scheduler = request.app.state.scheduler
-    scheduler.run_now(queries.COLLECT_JOBS[selected])
+    # 섹터 수집과 판정은 하지 않는다(국장은 테마 전체를 다시 받는다)
+    scheduler.run_now(queries.COLLECT_JOBS[selected], bars_only=True)
     if symbol.kind == SymbolKind.STOCK:
         scheduler.run_now(DISCLOSURE_JOBS[selected])
         # 재무는 방금 등록한 종목처럼 재무가 없는 종목만 받는다

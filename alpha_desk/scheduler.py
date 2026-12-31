@@ -13,9 +13,10 @@ from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.combining import OrTrigger
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from alpha_desk import alerts, briefing, routing, settings
+from alpha_desk import alerts, briefing, leading, routing, settings
 from alpha_desk.collectors import (
     KST,
     JobContext,
@@ -29,6 +30,7 @@ from alpha_desk.collectors import (
     merge_results,
     news,
     prices,
+    sectors,
 )
 from alpha_desk.domain import AdapterError, ErrorKind, FormatChangedError, Market, RunStatus
 from alpha_desk.models import CollectRun, News
@@ -38,6 +40,7 @@ logger = logging.getLogger(__name__)
 SHUTDOWN_WAIT_SECONDS = 30
 STALE_RUN_MESSAGE = "이전 실행이 중단됨"
 ALERT_ERROR_NOTE = "알림 실패: 내부 오류"
+SECTORS_SKIP_PREFIX = "섹터 수집·판정 안 함: "
 
 
 @dataclass(frozen=True)
@@ -152,15 +155,64 @@ def _collect_disclosures(context: JobContext, market: Market) -> JobResult:
     return merge_results(result, sent)
 
 
-def collect_kr(context: JobContext) -> JobResult:
-    """국내 수집. 단계를 차례로 실행하고 결과를 합친다. 급등락 알림은 일봉 바로 뒤에 보낸다."""
+def _collect_sectors(context: JobContext, market: Market, bars: JobResult) -> JobResult:
+    """섹터를 수집하고 주도 섹터·주도주를 판정한다. `bars`는 앞선 일봉 단계의 결과다.
+
+    섹터 값의 날짜가 기준 지수의 마지막 일봉 날짜라, 그 지수의 일봉을 받지 못한 날에는 둘 다
+    하지 않는다(오늘 값이 전 거래일 날짜로 저장된다). 일부 테마가 실패해도 판정은 한다.
+    수집이 오류로 끝나면 판정은 하지 않는다.
+    """
+    with context.session_factory() as session:
+        benchmark = settings.get(session, "leading.benchmark").get(market)
+    if f"{market}:{benchmark}" in bars.failed_targets:
+        logger.warning("섹터 %s 건너뜀: 기준 지수 %s의 일봉을 받지 못했습니다", market, benchmark)
+        return JobResult(
+            failed_targets=(f"{market}:sectors",),
+            notes=(f"{SECTORS_SKIP_PREFIX}{market} (기준 지수 {benchmark} 일봉 실패)",),
+        )
+    # 이 단계의 오류(잘못된 설정값, DB 잠금)가 앞 단계의 건수와 실패 대상을 지우지 않게 한다
+    try:
+        collected = sectors.collect(context, market, dt.datetime.now(dt.UTC))
+    except (ValueError, SQLAlchemyError) as exc:
+        return _sector_step_failed(market, "sectors", "섹터 수집", exc)
+    try:
+        judged = leading.judge(context, market)
+    except (ValueError, SQLAlchemyError) as exc:
+        judged = _sector_step_failed(market, "leading", "판정", exc)
+    return merge_results(collected, judged)
+
+
+def _sector_step_failed(market: Market, target: str, step: str, error: Exception) -> JobResult:
+    """섹터 수집이나 판정에서 난 오류를 로그에 남기고, 실패 대상과 원인 문구로 바꾼다."""
+    logger.error("%s %s 실패", step, market, exc_info=error)
+    # DB 오류의 문구는 둘째 줄부터 SQL 문이다. 원인이 적힌 첫 줄만 이력에 남긴다
+    cause = (str(error) or repr(error)).splitlines()[0]
+    return JobResult(
+        failed_targets=(f"{market}:{target}",), notes=(f"{step} 실패: {market} ({cause})",)
+    )
+
+
+def collect_kr(context: JobContext, bars_only: bool = False) -> JobResult:
+    """국내 수집. 단계를 차례로 실행하고 결과를 합친다. 급등락 알림은 일봉 바로 뒤에 보낸다.
+
+    `bars_only`이면 일봉과 수급만 받고 섹터 수집과 판정은 하지 않는다(종목 등록 뒤).
+    """
     bars = _collect_bars(context, Market.KR)
-    return merge_results(bars, flows.collect(context, dt.datetime.now(KST).date()))
+    investor_flows = flows.collect(context, dt.datetime.now(KST).date())
+    if bars_only:
+        return merge_results(bars, investor_flows)
+    return merge_results(bars, investor_flows, _collect_sectors(context, Market.KR, bars))
 
 
-def collect_us(context: JobContext) -> JobResult:
-    """미국 수집. 한국시간 아침에 실행하므로 요청 종료일은 한국시간 오늘이면 충분하다."""
-    return _collect_bars(context, Market.US)
+def collect_us(context: JobContext, bars_only: bool = False) -> JobResult:
+    """미국 수집. 한국시간 아침에 실행하므로 요청 종료일은 한국시간 오늘이면 충분하다.
+
+    `bars_only`이면 일봉만 받고 섹터 수집과 판정은 하지 않는다(종목 등록 뒤).
+    """
+    bars = _collect_bars(context, Market.US)
+    if bars_only:
+        return bars
+    return merge_results(bars, _collect_sectors(context, Market.US, bars))
 
 
 def disclosures_kr(context: JobContext) -> JobResult:

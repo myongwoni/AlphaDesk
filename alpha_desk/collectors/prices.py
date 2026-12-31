@@ -4,7 +4,7 @@ import datetime as dt
 import logging
 from typing import cast
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, union
 from sqlalchemy.orm import Session
 
 from alpha_desk import routing, settings
@@ -25,10 +25,11 @@ from alpha_desk.domain import (
     FormatChangedError,
     Market,
     NotSupportedError,
+    SectorGroupKind,
     SymbolKind,
     TemporaryError,
 )
-from alpha_desk.models import PriceDaily, Symbol, SymbolCode
+from alpha_desk.models import PriceDaily, SectorGroup, SectorMember, Symbol, SymbolCode
 from alpha_desk.ports import Adapter, DailyBarSource
 
 logger = logging.getLogger(__name__)
@@ -38,17 +39,31 @@ ADJUSTED_TOLERANCE_PCT = 0.01  # 기준 날짜의 종가가 이보다 크게 다
 
 
 def collect(context: JobContext, market: Market, today: dt.date) -> JobResult:
-    """그 시장의 지수와 켜져 있는 관심종목의 일봉을 `today`까지 받아 저장한다.
+    """그 시장의 지수, 켜져 있는 관심종목, 섹터 그룹 종목의 일봉을 `today`까지 받아 저장한다.
 
-    종목 하나 단위로 커밋한다. 한 종목이 실패해도 나머지는 계속한다.
+    섹터 그룹 종목은 켜진 `etf`·`custom` 그룹의 대표 ETF와 구성 종목 가운데 켜진 종목이다.
+    테마의 구성 종목은 받지 않는다(DB 명세 5절). 종목 하나 단위로 커밋한다. 한 종목이
+    실패해도 나머지는 계속한다.
     """
+    priced_group = SectorGroup.is_active & SectorGroup.kind.in_(
+        (SectorGroupKind.ETF, SectorGroupKind.CUSTOM)
+    )
+    group_symbol_ids = union(
+        select(SectorGroup.etf_symbol_id).where(priced_group),
+        select(SectorMember.symbol_id)
+        .join(SectorGroup, SectorGroup.id == SectorMember.group_id)
+        .where(priced_group),
+    )
     with context.session_factory() as session:
         years: int = settings.get(session, "backfill.years")
         symbol_ids = session.scalars(
             select(Symbol.id)
             .where(
                 Symbol.market == market,
-                or_(Symbol.kind == SymbolKind.INDEX, Symbol.is_watch & Symbol.is_active),
+                or_(
+                    Symbol.kind == SymbolKind.INDEX,
+                    Symbol.is_active & (Symbol.is_watch | Symbol.id.in_(group_symbol_ids)),
+                ),
             )
             .order_by(Symbol.id)
         ).all()
