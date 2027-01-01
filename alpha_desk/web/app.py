@@ -2,6 +2,7 @@
 
 import datetime as dt
 import logging
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from http import HTTPStatus
@@ -11,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from alpha_desk import routing
 from alpha_desk.config import Config
@@ -20,6 +22,24 @@ from alpha_desk.seed import seed
 from alpha_desk.web import WEB_DIR, admin, api, pages, render_error
 
 logger = logging.getLogger(__name__)
+
+ENCODED_SLASH = re.compile(rb"%2f|%5c", re.IGNORECASE)
+
+
+class RejectEncodedSlash:
+    """경로에 인코딩된 `/`나 `\\`가 있는 요청을 400으로 거절하는 ASGI 미들웨어."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # 서버가 경로를 풀어 라우팅하므로 `/admin%2Fcollect`가 `/admin/collect`로 처리된다.
+        # 앞단(Cloudflare Access)의 경로 정책은 이를 `/admin` 아래로 보지 않을 수 있다
+        if scope["type"] == "http" and ENCODED_SLASH.search(scope.get("raw_path") or b""):
+            message = "주소의 경로에 인코딩된 구분자(%2F, %5C)를 쓸 수 없습니다"
+            await render_error(Request(scope), 400, message)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 def create_app(config: Config, run_scheduler: bool = True) -> FastAPI:
@@ -45,7 +65,10 @@ def create_app(config: Config, run_scheduler: bool = True) -> FastAPI:
             scheduler.shutdown()
             engine.dispose()
 
-    app = FastAPI(title="alpha-desk", lifespan=lifespan, docs_url=None, redoc_url=None)
+    # API 문서 경로(`/openapi.json`, `/docs`, `/redoc`)를 끈다. 관리 경로의 목록이 사이트 정책만
+    # 통과한 사람에게 보이지 않게 한다
+    app = FastAPI(title="alpha-desk", lifespan=lifespan, openapi_url=None)
+    app.add_middleware(RejectEncodedSlash)
     app.state.config = config
     app.state.session_factory = session_factory
     app.state.scheduler = scheduler

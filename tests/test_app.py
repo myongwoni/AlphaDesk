@@ -36,6 +36,28 @@ def test_static_files_are_served(client: TestClient) -> None:
     assert "theme-btn" in script and "fakeBars" not in script
 
 
+def test_encoded_slash_in_path_is_rejected(client: TestClient) -> None:
+    # 앞단의 경로 정책이 `/admin` 아래로 보지 않을 수 있는 주소다
+    for path in ("/admin%2Fcollect", "/admin%2fcollect", "/admin%5Ccollect", "/static%2fapp.css"):
+        response = client.get(path)
+        assert response.status_code == 400, path
+        assert "인코딩된 구분자" in response.text and 'class="brand"' in response.text
+    assert client.post("/admin%2Fcollect/backup/run").status_code == 400
+
+
+def test_encoded_slash_outside_path_is_allowed(client: TestClient) -> None:
+    assert client.get("/admin/collect").status_code == 200
+    assert client.get("/admin/collect?q=a%2Fb").status_code == 200  # 쿼리는 보지 않는다
+    assert client.get("/static/app.css?v=a%2Fb").status_code == 200
+    assert client.get("/no%20such").status_code == 404  # 다른 인코딩은 그대로 라우팅한다
+
+
+def test_api_doc_paths_are_off(client: TestClient) -> None:
+    # 관리 경로의 목록이 사이트 정책만 통과한 사람에게 보이지 않게 한다
+    for path in ("/openapi.json", "/docs", "/redoc"):
+        assert client.get(path).status_code == 404, path
+
+
 def test_startup_seeds_and_fixes_stale_runs(config: Config) -> None:
     first = create_app(config, run_scheduler=False)
     with first.state.session_factory() as session:

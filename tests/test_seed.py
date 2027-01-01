@@ -23,7 +23,7 @@ def _counts(session: Session) -> tuple[int | None, int | None]:
 def test_seed_inserts_indexes_and_settings(session: Session) -> None:
     seed(session)
     session.commit()
-    assert _counts(session) == (125, 33)  # 지수 5, 미장 ETF 25, 후보 95
+    assert _counts(session) == (125, 34)  # 지수 5, 미장 ETF 25, 후보 95
     spx = session.scalars(select(Symbol).where(Symbol.code == "SPX")).one()
     assert (spx.market, spx.name, spx.kind, spx.currency) == ("US", "S&P 500", "index", "USD")
     assert (spx.is_watch, spx.is_active) == (False, True)
@@ -34,7 +34,7 @@ def test_seed_twice_keeps_count(session: Session) -> None:
     session.commit()
     seed(session)
     session.commit()
-    assert _counts(session) == (125, 33)
+    assert _counts(session) == (125, 34)
 
 
 def test_seed_keeps_existing_values(session: Session) -> None:

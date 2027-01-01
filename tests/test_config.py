@@ -168,6 +168,39 @@ def test_load_config_gemini_model_defaults(
     assert load_config(env_file=None).gemini_model == "gemini-helium"
 
 
+@pytest.mark.parametrize("value", ["", "   "])
+def test_load_config_empty_values_are_defaults(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    # `.env.example`을 그대로 복사한 경우. 빈 `LOG_LEVEL`과 `WEB_PORT`로 시작하지 못했다
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    for name in ("BASE_URL", "WEB_HOST", "WEB_PORT", "LOG_LEVEL"):
+        monkeypatch.setenv(name, value)
+    config = load_config(env_file=None)
+    assert (config.base_url, config.web_host) == ("http://127.0.0.1:8000", "127.0.0.1")
+    assert (config.web_port, config.log_level) == (8000, "INFO")
+
+
+def test_load_config_log_level_is_upper_and_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    monkeypatch.setenv("LOG_LEVEL", " debug\n")
+    assert load_config(env_file=None).log_level == "DEBUG"
+    monkeypatch.setenv("LOG_LEVEL", "VERBOSE")
+    with pytest.raises(ConfigError, match=r"LOG_LEVEL\(.*로그 수준은 DEBUG, INFO"):
+        load_config(env_file=None)
+
+
+def test_load_config_strips_web_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_PATH", "data/alpha.db")
+    monkeypatch.setenv("BASE_URL", " https://desk.example.com\n")
+    monkeypatch.setenv("WEB_HOST", " 0.0.0.0 ")
+    monkeypatch.setenv("WEB_PORT", " 9000 ")
+    config = load_config(env_file=None)
+    assert (config.base_url, config.web_host, config.web_port) == (
+        "https://desk.example.com",
+        "0.0.0.0",
+        9000,
+    )
+
+
 def test_load_config_reads_gemini_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DB_PATH", "data/alpha.db")
     monkeypatch.setenv("GEMINI_MODEL", " gemini-3.5-flash-lite\n")

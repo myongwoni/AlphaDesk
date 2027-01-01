@@ -30,8 +30,9 @@ NEVER_RUN = _never_run(
     "briefing_kr",
     "briefing_us",
 )
-# 일정 없는 작업(주도 섹터 재계산)도 싣는다. 수집 상태 화면의 갱신이 이 응답을 쓴다
-MANUAL = _never_run("rejudge_kr", "rejudge_us")
+# `cleanup` 뒤의 작업: 일정 있는 백업과 일정 없는 작업(주도 섹터 재계산). 수집 상태 화면의
+# 갱신이 이 응답을 쓴다
+AFTER_CLEANUP = _never_run("backup", "rejudge_kr", "rejudge_us")
 
 
 def test_status_json_before_any_run(client: TestClient) -> None:
@@ -46,7 +47,7 @@ def test_status_json_before_any_run(client: TestClient) -> None:
                 "finished_at": None,
                 "row_count": None,
             },
-            *MANUAL,
+            *AFTER_CLEANUP,
         ],
     }
 
@@ -73,7 +74,7 @@ def test_status_json_shows_last_run_and_running(
                 "finished_at": "2026-12-24T09:07:12+00:00",
                 "row_count": 2,
             },
-            *MANUAL,
+            *AFTER_CLEANUP,
         ],
     }
 

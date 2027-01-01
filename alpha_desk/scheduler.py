@@ -2,10 +2,14 @@
 
 import datetime as dt
 import logging
+import re
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Sequence
+from contextlib import closing
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -43,6 +47,11 @@ COLLECT_POLL_SECONDS = 5
 STALE_RUN_MESSAGE = "이전 실행이 중단됨"
 ALERT_ERROR_NOTE = "알림 실패: 내부 오류"
 SECTORS_SKIP_PREFIX = "섹터 수집·판정 안 함: "
+BACKUP_SKIP_NOTE = "백업 안 함: BACKUP_DIR 미설정"
+# 백업 파일의 이름. 오래된 백업을 지울 때 이 이름에 정확히 맞는 파일만 센다
+BACKUP_NAME = re.compile(r"alpha-\d{8}\.db")
+# 쓰다 만 사본과 SQLite가 그 옆에 만드는 파일
+BACKUP_PART_NAME = re.compile(r"alpha-\d{8}\.db\.part(-journal|-wal|-shm)?")
 # 일봉만 받은 실행의 표시. 브리핑이 이 줄이 있는 실행을 끝난 수집으로 보지 않는다
 BARS_ONLY = JobResult(notes=(queries.BARS_ONLY_NOTE,))
 
@@ -134,6 +143,87 @@ def cleanup(context: JobContext) -> JobResult:
                 deleted += delete_old(session, days, now)
         session.commit()
     return JobResult(row_count=deleted)
+
+
+def _remove_backup_parts(folder: Path) -> None:
+    """쓰다 만 사본(`.part`)과 그 옆의 저널 파일을 지운다."""
+    for path in folder.iterdir():
+        if BACKUP_PART_NAME.fullmatch(path.name):
+            path.unlink()
+
+
+def backup_database(source: Path, folder: Path, day: dt.date, keep: int | None) -> Path:
+    """DB를 `folder`의 `alpha-YYYYMMDD.db`로 복사하고 최근 `keep`개만 남긴다. 만든 파일을 돌려준다.
+
+    임시 이름(`.part`)에 쓰고 무결성 확인을 통과한 뒤에 이름을 바꾸므로, 실패해도 기존 백업은
+    그대로다. 같은 날의 파일이 있으면 새 것으로 바꾼다. `keep`이 `None`이면 지우지 않는다.
+    `keep`은 설정에서 읽은 값이라 1 이상의 정수가 아니면 복사하기 전에 `ValueError`를 낸다.
+    """
+    if keep is not None and (isinstance(keep, bool) or not isinstance(keep, int) or keep < 1):
+        # 잘못된 값을 고쳐 쓰지 않는다. 0이나 음수는 백업을 모두 지우라는 뜻이 된다
+        raise ValueError(
+            f"retention.backup_count는 1 이상의 정수이거나 null이어야 합니다: {keep!r}"
+        )
+    if folder.resolve() == source.parent.resolve():
+        # 오래된 백업을 지우는 일이 DB 파일을 건드리지 않게 한다
+        raise ValueError(f"BACKUP_DIR이 DB 파일의 폴더와 같습니다: {folder}")
+    if not source.is_file():
+        raise FileNotFoundError(f"백업할 DB 파일이 없습니다: {source}")
+    folder.mkdir(parents=True, exist_ok=True)
+    _remove_backup_parts(folder)
+    target = folder / f"alpha-{day:%Y%m%d}.db"
+    part = folder / f"{target.name}.part"
+    try:
+        # 원본은 읽기 전용으로 연다(없는 파일을 빈 DB로 만들지 않는다). 사본은 복사한 연결에서
+        # 확인까지 마친다. 다시 열면 그 사이에 바뀐 파일이나 새로 생긴 빈 DB를 확인하게 된다
+        with (
+            closing(sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)) as original,
+            closing(sqlite3.connect(part)) as copy,
+        ):
+            # 한 번에 전체를 복사한다. WAL에서는 읽는 동안 다른 연결의 쓰기를 막지 않고, 나눠서
+            # 복사하면 그 사이의 쓰기마다 처음부터 다시 하게 된다
+            original.backup(copy)
+            # 사본은 원본의 WAL 방식을 물려받는다. 파일 하나로 끝나게 바꾼 뒤에 확인한다
+            copy.execute("PRAGMA journal_mode=DELETE")
+            problems = [row[0] for row in copy.execute("PRAGMA integrity_check")]
+            tables = copy.execute("SELECT count(*) FROM sqlite_master WHERE type='table'")
+            table_count = tables.fetchone()[0]
+        if problems != ["ok"]:
+            raise RuntimeError(f"백업 사본의 무결성 확인 실패: {'; '.join(problems[:3])}")
+        if table_count == 0:
+            # 빈 DB도 무결성 확인은 통과한다
+            raise RuntimeError(f"백업 사본에 테이블이 없습니다: 원본 {source}")
+        part.replace(target)
+    finally:
+        # 성공했으면 남은 것이 없다. 실패했으면 쓰다 만 사본을 남기지 않는다.
+        # 여기서 난 오류가 백업이 실패한 원래 원인을 가리지 않게 로그에만 남긴다
+        try:
+            _remove_backup_parts(folder)
+        except OSError:
+            logger.warning("쓰다 만 백업 사본을 지우지 못했습니다: %s", folder, exc_info=True)
+    backups = sorted(
+        path for path in folder.iterdir() if BACKUP_NAME.fullmatch(path.name) and path.is_file()
+    )
+    # 방금 만든 백업은 세기만 하고 지우지 않는다(이름이 더 뒤인 파일이 있어도 남는다)
+    others = [path for path in backups if path != target]
+    old = [] if keep is None else others[: max(len(backups) - keep, 0)]
+    for path in old:
+        path.unlink()
+    logger.info(
+        "DB 백업 %s: %d바이트, 오래된 백업 %d개 삭제", target.name, target.stat().st_size, len(old)
+    )
+    return target
+
+
+def backup(context: JobContext) -> JobResult:
+    """DB 백업. 백업 폴더(`BACKUP_DIR`)를 정하지 않았으면 하지 않고 성공으로 끝낸다."""
+    folder = context.config.backup_dir
+    if folder is None:
+        return JobResult(notes=(BACKUP_SKIP_NOTE,))
+    with context.session_factory() as session:
+        keep = settings.get(session, "retention.backup_count")
+    backup_database(context.config.db_path, folder, dt.datetime.now(KST).date(), keep)
+    return JobResult(row_count=1)
 
 
 def _alert(send: Callable[[], tuple[str, ...]]) -> JobResult:
@@ -326,6 +416,7 @@ JOBS: tuple[Job, ...] = (
         collects="collect_us",
     ),
     Job("cleanup", "이력·뉴스 정리", cleanup, Schedule(dt.time(4, 0))),
+    Job("backup", "DB 백업", backup, Schedule(dt.time(4, 30))),
     # 관리의 기준 화면이 요청할 때만 실행한다
     Job("rejudge_kr", "국장 주도 섹터 재계산", rejudge_kr, None),
     Job("rejudge_us", "미장 주도 섹터 재계산", rejudge_us, None),

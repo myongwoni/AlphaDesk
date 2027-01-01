@@ -892,6 +892,7 @@ def test_job_table_has_collect_jobs_and_daily_cleanup() -> None:
         ("briefing_kr", "국장 브리핑", Schedule(dt.time(19, 0), "mon-fri")),
         ("briefing_us", "미장 브리핑", Schedule(dt.time(8, 0), "tue-sat")),
         ("cleanup", "이력·뉴스 정리", DAILY_4AM),
+        ("backup", "DB 백업", Schedule(dt.time(4, 30))),
         ("rejudge_kr", "국장 주도 섹터 재계산", None),
         ("rejudge_us", "미장 주도 섹터 재계산", None),
     ]
