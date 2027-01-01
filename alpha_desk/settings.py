@@ -16,6 +16,8 @@ DEFAULTS: dict[str, Any] = {
     "retention.collect_run_days": None,
     # 뉴스 보관 일수. 게시된 지 이 일수가 지난 뉴스를 지운다. `None`이면 지우지 않는다
     "retention.news_days": 90,
+    # 남겨 둘 DB 백업 파일 수. 새 백업이 성공하면 오래된 파일을 지운다. `None`이면 지우지 않는다
+    "retention.backup_count": 14,
     "backfill.years": 5,
     # 공시를 처음 받을 때 거슬러 올라가는 일수
     "backfill.disclosure_days": 365,

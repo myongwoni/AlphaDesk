@@ -1,0 +1,13 @@
+# 허용 목록 방식: 모두 빼고 이미지에 필요한 것만 넣는다
+# (`.env`, `Keys/`, `data/`, `.tmp/`, `docs/`, `tests/`, `.git/`은 여기서 걸러진다)
+*
+
+!alpha_desk
+!migrations
+!alembic.ini
+!pyproject.toml
+!uv.lock
+
+# 허용한 폴더 안의 바이트코드는 뺀다
+**/__pycache__
+**/*.py[cod]

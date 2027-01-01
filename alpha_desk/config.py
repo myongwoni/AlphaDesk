@@ -2,10 +2,11 @@
 
 from pathlib import Path
 
-from pydantic import Field, ValidationError, field_validator
+from pydantic import Field, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 GEMINI_MODEL_DEFAULT = "gemini-helium"
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 
 class ConfigError(Exception):
@@ -20,6 +21,8 @@ class Config(BaseSettings):
     web_host: str = "127.0.0.1"
     web_port: int = 8000
     log_level: str = "INFO"
+    # DB 백업을 둘 폴더. 비어 있으면 백업하지 않는다
+    backup_dir: Path | None = None
     # 어댑터 키는 없어도 시작한다. 그 어댑터는 "미설정"으로 두고 건너뛴다
     # `repr`에 키가 평문으로 나오지 않게 뺀다
     kiwoom_app_key: str | None = Field(default=None, repr=False)
@@ -51,6 +54,7 @@ class Config(BaseSettings):
         return value
 
     @field_validator(
+        "backup_dir",
         "kiwoom_app_key",
         "kiwoom_secret_key",
         "dart_api_key",
@@ -70,14 +74,25 @@ class Config(BaseSettings):
     )
     @classmethod
     def _empty_key_is_unset(cls, value: object) -> object:
-        # `.env.example`의 빈 값은 키가 없는 것으로 본다. 붙여 넣다 섞인 앞뒤 공백은 뗀다
+        # `.env.example`의 빈 값은 키(백업 폴더)가 없는 것으로 본다. 붙여 넣다 섞인 앞뒤 공백은 뗀다
         return (value.strip() or None) if isinstance(value, str) else value
 
-    @field_validator("gemini_model", mode="before")
+    @field_validator("base_url", "web_host", "web_port", "log_level", "gemini_model", mode="before")
     @classmethod
-    def _empty_model_is_default(cls, value: object) -> object:
-        # `.env.example`을 그대로 복사해 값이 비었으면 기본 모델을 쓴다
-        return (value.strip() or GEMINI_MODEL_DEFAULT) if isinstance(value, str) else value
+    def _empty_is_default(cls, value: object, info: ValidationInfo) -> object:
+        # `.env.example`을 그대로 복사해 값이 비었으면 그 항목의 기본값을 쓴다
+        if not isinstance(value, str):
+            return value
+        return value.strip() or cls.model_fields[info.field_name].default
+
+    @field_validator("log_level")
+    @classmethod
+    def _known_log_level(cls, value: str) -> str:
+        # 모르는 이름은 `logging.basicConfig`에서 죽으므로 여기서 안내와 함께 거절한다
+        level = value.upper()
+        if level not in LOG_LEVELS:
+            raise ValueError(f"로그 수준은 {', '.join(LOG_LEVELS)} 중 하나여야 합니다")
+        return level
 
 
 def load_config(env_file: str | None = ".env") -> Config:
