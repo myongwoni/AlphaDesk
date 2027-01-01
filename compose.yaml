@@ -1,0 +1,48 @@
+# 서버 실행 구성: 앱과 cloudflared 두 컨테이너
+# 같은 폴더에 `.env`(비밀값)와 `data/`(소유자 uid 1000)를 둔다. 이미지는 `docker load`로 넣는다
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+services:
+  app:
+    image: alpha-desk:latest # 서버에는 소스가 없어 `build`를 두지 않는다
+    restart: unless-stopped
+    env_file: .env
+    # 아래 값은 `.env`보다 앞선다(WSL의 `.env`를 그대로 옮겨도 된다)
+    environment:
+      DB_PATH: /app/data/alpha.db
+      BACKUP_DIR: /app/data/backup
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: "8000"
+      # `ports`가 없어 같은 네트워크의 cloudflared만 닿으므로 모든 주소의 `X-Forwarded-*`를 믿는다
+      # 호스트 포트를 열게 되면 이 값을 cloudflared의 주소로 좁혀야 한다
+      FORWARDED_ALLOW_IPS: "*"
+      # 앱은 터널 토큰을 쓰지 않는다. `env_file`로 들어온 값을 빈 값으로 덮는다
+      TUNNEL_TOKEN: ""
+    volumes:
+      - ./data:/app/data
+    # 스케줄러가 실행 중인 작업을 30초까지 기다린다(Docker 기본은 10초)
+    stop_grace_period: 40s
+    # 루트가 아닌 사용자로 8000번만 쓰므로 권한이 필요 없다
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *logging
+
+  cloudflared:
+    # 버전 태그를 고정한다(`latest` 금지). 올릴 때는 새 태그를 받아 `--version`을 본 뒤 바꾼다
+    image: cloudflare/cloudflared:2026.12.2
+    restart: unless-stopped
+    # 토큰은 인자로 쓰지 않는다. cloudflared가 환경 변수 `TUNNEL_TOKEN`을 읽는다
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?.env에 TUNNEL_TOKEN이 필요합니다}
+    depends_on:
+      app:
+        condition: service_healthy
+    logging: *logging
